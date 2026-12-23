@@ -106,3 +106,18 @@ def test_worker_loss_and_capacity(path, monkeypatch):
     assert leases.recover(path)
     assert leases.renew(path, active[1])
     assert leases.acquire(path)[0].id == 3
+
+
+def test_uncertain_cleanup_retains_slot(path, monkeypatch):
+    from runner import worker
+    from runner.config import Settings
+    from runner.executor import CleanupPending
+
+    def offline(*args, **kwargs):
+        raise CleanupPending("offline")
+
+    monkeypatch.setattr(worker, "execute", offline)
+    assert worker.run_once(Settings(path, "owner/repo", ("main",))) is None
+    with connect(path) as db:
+        assert db.execute("SELECT count(*) FROM leases").fetchone()[0] == 1
+        assert get_job(db, 1).status == "running"

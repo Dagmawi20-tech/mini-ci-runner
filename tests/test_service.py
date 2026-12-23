@@ -139,7 +139,11 @@ def test_docker_contract(cfg, monkeypatch):
         "capture",
         lambda cmd, t, **kwargs: calls.append(cmd) or {"result": "timed_out"},
     )
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0),
+    )
     executor.execute(cfg, "a" * 40)
     cmd, cleanup = calls
     assert {
