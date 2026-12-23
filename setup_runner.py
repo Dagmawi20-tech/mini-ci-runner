@@ -90,26 +90,38 @@ def compose(env, *args, capture=False):
 
 def tunnel(env, secret):
     compose(env, "up", "-d", "--build")
-    deadline = time.monotonic() + 150
-    while time.monotonic() < deadline:
-        log = compose(env, "logs", "--no-color", "tunnel", capture=True)
-        urls = re.findall(TUNNEL + r"(?=\s|$)", log)
-        if urls:
-            endpoint = urls[-1] + PATH
-            body = b"{}"
-            headers = {
-                "X-Hub-Signature-256": "sha256="
-                + hmac.digest(secret.encode(), body, "sha256").hex(),
-                "X-GitHub-Event": "ping",
-            }
-            try:
-                if send(endpoint, "POST", body, headers) == {"ignored": True}:
-                    return endpoint
-            except (OSError, ValueError):
-                pass
-        time.sleep(3)
+    reason = "No public hostname appeared in the tunnel logs"
+    for attempt in range(3):
+        if attempt:
+            print(f"{reason}. Requesting a fresh tunnel ({attempt + 1}/3).", flush=True)
+            compose(env, "up", "-d", "--no-deps", "--force-recreate", "tunnel")
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            log = compose(env, "logs", "--no-color", "tunnel", capture=True)
+            urls = re.findall(TUNNEL + r"(?=\s|$)", log)
+            if urls:
+                endpoint = urls[-1] + PATH
+                body = b"{}"
+                headers = {
+                    "X-Hub-Signature-256": "sha256="
+                    + hmac.digest(secret.encode(), body, "sha256").hex(),
+                    "X-GitHub-Event": "ping",
+                }
+                try:
+                    if send(endpoint, "POST", body, headers) == {"ignored": True}:
+                        return endpoint
+                    reason = "Unexpected response to signed ping"
+                except error.HTTPError as exc:
+                    if exc.code in (401, 403):
+                        raise RuntimeError(
+                            "Signed ping rejected. Check the ingress secret. GitHub was not changed."
+                        ) from exc
+                    reason = f"Tunnel returned HTTP {exc.code}"
+                except (OSError, ValueError) as exc:
+                    reason = f"Public tunnel unavailable ({exc})"
+            time.sleep(4)
     raise RuntimeError(
-        "Could not verify the tunnel. Check docker compose logs tunnel and retry. GitHub was not changed."
+        f"{reason}. Check docker compose logs tunnel and retry. GitHub was not changed."
     )
 
 
