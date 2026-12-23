@@ -49,7 +49,7 @@ def send(
 
 
 def test_demo(client, cfg, monkeypatch):
-    def fake(config, sha):
+    def fake(config, sha, **kwargs):
         script = (
             "print('green')"
             if sha.startswith("b")
@@ -93,7 +93,7 @@ def test_manual(client, cfg, monkeypatch):
     )
     assert client.post("/api/jobs", json={"commit_sha": "c" * 40}).status_code == 201
 
-    def broken(*args):
+    def broken(*args, **kwargs):
         raise ValueError("unapproved commit")
 
     monkeypatch.setattr(worker, "execute", broken)
@@ -135,7 +135,9 @@ def test_docker_contract(cfg, monkeypatch):
     calls = []
     monkeypatch.setattr(executor, "checkout", lambda *_: None)
     monkeypatch.setattr(
-        executor, "capture", lambda cmd, t: calls.append(cmd) or {"result": "timed_out"}
+        executor,
+        "capture",
+        lambda cmd, t, **kwargs: calls.append(cmd) or {"result": "timed_out"},
     )
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: calls.append(cmd))
     executor.execute(cfg, "a" * 40)
