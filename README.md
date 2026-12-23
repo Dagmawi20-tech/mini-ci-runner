@@ -1,19 +1,29 @@
 # Mini CI Runner
 
+[![Runner CI](https://github.com/Dagmawi20-tech/mini-ci-runner/actions/workflows/ci.yml/badge.svg)](https://github.com/Dagmawi20-tech/mini-ci-runner/actions/workflows/ci.yml) · [Contributing](CONTRIBUTING.md) · [Demo pull request](https://github.com/Dagmawi20-tech/mini-ci-demo/pull/1)
+
 Follow one commit from a signed pull request to an isolated test run and a persistent result. This local learning project supports one public Python repository you control, one worker and one fixed Pytest command.
 
 **Try it immediately.** Open [Preview.html](Preview.html) in a browser. Select #127 for a failed assertion, then #128 for a passing run. Search by commit, filter by status or download a log. All preview data is simulated. Run `python preview.py` after editing the dashboard to regenerate the offline copy.
 
 ## Architecture
 
-```text
-GitHub PR ── signed POST ──┐
-                           ▼
-Manual job ───────────► FastAPI ──► SQLite ◄──── Python worker
-                           ▲           ▲             │
-Dashboard ── every 3s ─────┘           │             ▼
-                                       └── result ─ Docker + pytest
+```mermaid
+flowchart TD
+    PR[GitHub pull request] -->|Signed POST| W[Webhook-only listener]
+    W -->|Verify signature and both refs| API[FastAPI]
+    M[Local manual request] --> API
+    API -->|One transaction| DB[(SQLite jobs and deliveries)]
+    DB -->|Claim oldest queued job| P[Python worker]
+    P -->|Verify SHA and fetch source| G[Approved repository]
+    P -->|Read-only source| D[Disposable Docker container]
+    D -->|Exit code and bounded logs| P
+    P -->|Finalize running job| DB
+    UI[Local dashboard] -->|Poll every 3 seconds| API
+    API -->|Read job history| DB
 ```
+
+The optional listener in `runner/ingress.py` exposes only the webhook path. Run it with `python -m uvicorn runner.ingress:app --host 127.0.0.1 --port 8791 --no-proxy-headers` using the API environment. Point the HTTPS relay at port 8791. Keep port 8000 local.
 
 1. The API validates a manual SHA or verifies the raw webhook body with Python's HMAC-SHA256 and constant-time comparison. Both PR repositories and branches must match configuration. Forks are rejected.
 2. SQLite stores the queued job and delivery in one transaction. A unique delivery ID and a unique payload digest prevent retries from creating extra jobs. Deliberate manual reruns remain possible.
@@ -79,7 +89,7 @@ Open [the dashboard](http://127.0.0.1:8000/) and select **New run**. Paste a ful
 
 ### Connect GitHub
 
-GitHub cannot reach localhost directly. Use an HTTPS webhook relay or reverse proxy that forwards **only POST /webhooks/github** to the same path on 127.0.0.1:8000 with Host rewritten to localhost. Preserve the raw request body, signature, delivery and event headers. Keep the unauthenticated dashboard, manual API and docs private. Set the repository webhook to that HTTPS endpoint, JSON content, the same secret, TLS verification enabled and only pull request events. A signed ping is acknowledged and ignored. A push to an open PR generates synchronize. Standalone pushes do not trigger runs.
+GitHub cannot reach localhost directly. Use an HTTPS webhook relay or reverse proxy that forwards **only POST /webhooks/github** to the same path on 127.0.0.1:8791. Preserve the raw request body, signature, delivery and event headers. Keep the unauthenticated dashboard, manual API and docs private. Set the repository webhook to that HTTPS endpoint, JSON content, the same secret, TLS verification enabled and only pull request events. A signed ping is acknowledged and ignored. A push to an open PR generates synchronize. Standalone pushes do not trigger runs.
 
 ## Portfolio recording guide · 45 seconds
 
