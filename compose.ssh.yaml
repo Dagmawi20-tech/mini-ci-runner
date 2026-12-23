@@ -1,0 +1,3 @@
+services:
+  ingress:
+    ports: ["127.0.0.1:${MINICI_INGRESS_PORT:-8792}:8791"]

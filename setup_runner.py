@@ -6,16 +6,19 @@ import hashlib
 import hmac
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import subprocess
+import tempfile
 import time
-from urllib import request, error, parse
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
+from urllib import error, parse, request
 
 STATE = Path(".mini-ci")
 API = "https://api.github.com"
 TUNNEL = r"https://[a-z0-9-]+\.trycloudflare\.com"
+SSH_URL = r"https://[a-z0-9-]+\.app\.lhr\.life"
 PATH = "/webhooks/github"
 
 
@@ -88,33 +91,114 @@ def compose(env, *args, capture=False):
     ).stdout
 
 
+def verify_ping(endpoint, secret):
+    body = b"{}"
+    headers = {
+        "X-Hub-Signature-256": "sha256="
+        + hmac.digest(secret.encode(), body, "sha256").hex(),
+        "X-GitHub-Event": "ping",
+    }
+    return send(endpoint, "POST", body, headers) == {"ignored": True}
+
+
+@contextmanager
+def ssh_tunnel(env):
+    # Pinned ED25519 key verified against https://localhost.run/docs/security/
+    host = "localhost.run ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILVqOuSMnyeGDVO1lG6EaG5In/dXABCchhmHKkuRU2s9"
+    env = dict(env, COMPOSE_FILE=os.pathsep.join(("compose.yaml", "compose.ssh.yaml")))
+    compose(env, "up", "-d", "--build", "dashboard", "worker", "ingress")
+    port = int(env.get("MINICI_INGRESS_PORT", "8792"))
+    with tempfile.TemporaryDirectory() as folder:
+        keys = Path(folder) / "known_hosts"
+        keys.write_text(host + "\n")
+        log = Path(folder) / "tunnel.log"
+        command = [
+            "ssh",
+            "-F",
+            os.devnull,
+            "-T",
+            "-o",
+            "IdentityAgent=none",
+            "-o",
+            "IdentityFile=none",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            f'UserKnownHostsFile="{keys}"',
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=25",
+            "-R",
+            f"80:127.0.0.1:{port}",
+            "nokey@localhost.run",
+        ]
+        with log.open("wb") as output:
+            proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 90
+                while time.monotonic() < deadline and proc.poll() is None:
+                    urls = re.findall(
+                        SSH_URL + r"(?=\s|$)", log.read_text(errors="replace")
+                    )
+                    if urls:
+                        endpoint = urls[-1] + PATH
+                        try:
+                            verified = verify_ping(endpoint, env["MINICI_SECRET"])
+                        except (OSError, ValueError):
+                            verified = False
+                        if verified:
+                            yield endpoint, proc
+                            return
+                    time.sleep(2)
+                raise RuntimeError(
+                    "SSH tunnel unavailable. Check OpenSSH, port 22 and localhost.run."
+                )
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+
+
 def tunnel(env, secret):
     compose(env, "up", "-d", "--build")
-    deadline = time.monotonic() + 150
-    while time.monotonic() < deadline:
-        log = compose(env, "logs", "--no-color", "tunnel", capture=True)
-        urls = re.findall(TUNNEL + r"(?=\s|$)", log)
-        if urls:
-            endpoint = urls[-1] + PATH
-            body = b"{}"
-            headers = {
-                "X-Hub-Signature-256": "sha256="
-                + hmac.digest(secret.encode(), body, "sha256").hex(),
-                "X-GitHub-Event": "ping",
-            }
-            try:
-                if send(endpoint, "POST", body, headers) == {"ignored": True}:
-                    return endpoint
-            except (OSError, ValueError):
-                pass
-        time.sleep(3)
+    reason = "No public hostname appeared in the tunnel logs"
+    for attempt in range(3):
+        if attempt:
+            print(f"{reason}. Requesting a fresh tunnel ({attempt + 1}/3).", flush=True)
+            compose(env, "up", "-d", "--no-deps", "--force-recreate", "tunnel")
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            log = compose(env, "logs", "--no-color", "tunnel", capture=True)
+            urls = re.findall(TUNNEL + r"(?=\s|$)", log)
+            if urls:
+                endpoint = urls[-1] + PATH
+                try:
+                    if verify_ping(endpoint, secret):
+                        return endpoint
+                    reason = "Unexpected response to signed ping"
+                except error.HTTPError as exc:
+                    if exc.code in (401, 403):
+                        raise RuntimeError(
+                            "Signed ping rejected. Check the ingress secret. GitHub was not changed."
+                        ) from exc
+                    reason = f"Tunnel returned HTTP {exc.code}"
+                except (OSError, ValueError) as exc:
+                    reason = f"Public tunnel unavailable ({exc})"
+            time.sleep(4)
     raise RuntimeError(
-        "Could not verify the tunnel. Check docker compose logs tunnel and retry. GitHub was not changed."
+        f"{reason}. Check docker compose logs tunnel and retry. GitHub was not changed."
     )
 
 
 def sync_hook(repo, token, endpoint, secret, old):
-    if not re.fullmatch(TUNNEL + PATH, endpoint):
+    if not any(re.fullmatch(pattern + PATH, endpoint) for pattern in (TUNNEL, SSH_URL)):
         raise ValueError("Unexpected URL")
     route = "/repos/" + repo + "/hooks"
     method = "POST"
@@ -139,7 +223,7 @@ def sync_hook(repo, token, endpoint, secret, old):
     return {"id": hook["id"], "url": endpoint}
 
 
-def setup(repo, branches, manual=False):
+def setup(repo, branches, manual=False, ssh=False):
     validate(repo, branches)
     token = (
         ""
@@ -170,21 +254,31 @@ def setup(repo, branches, manual=False):
         MINICI_DEMO="0",
         MINICI_SECRET=state["secret"],
     )
-    endpoint = tunnel(env, state["secret"])
-    if manual:
-        print("Verified webhook URL:", endpoint)
-        print(
-            "Read the secret locally from",
-            path,
-            "and use JSON, SSL verification and Pull requests only.",
-        )
-    else:
-        state["hook"] = sync_hook(
-            repo, token, endpoint, state["secret"], state.get("hook")
-        )
-        save(path, state)
-        print("Connected personal webhook", state["hook"]["id"], "to", repo)
-    print("Dashboard: http://127.0.0.1:" + env.get("MINICI_PORT", "8080"))
+    connection = (
+        ssh_tunnel(env) if ssh else nullcontext((tunnel(env, state["secret"]), None))
+    )
+    with connection as (endpoint, proc):
+        if manual:
+            print("Verified webhook URL:", endpoint)
+            print(
+                "Read the secret locally from",
+                path,
+                "and use JSON, SSL verification and Pull requests only.",
+            )
+        else:
+            state["hook"] = sync_hook(
+                repo, token, endpoint, state["secret"], state.get("hook")
+            )
+            save(path, state)
+            print("Connected personal webhook", state["hook"]["id"], "to", repo)
+        print("Dashboard: http://127.0.0.1:" + env.get("MINICI_PORT", "8080"))
+        if proc:
+            print(
+                "Keep this terminal open. Press Ctrl+C to stop the SSH tunnel.",
+                flush=True,
+            )
+            proc.wait()
+            raise RuntimeError("SSH tunnel closed. Rerun setup to reconnect.")
 
 
 if __name__ == "__main__":
@@ -195,11 +289,18 @@ if __name__ == "__main__":
         action="store_true",
         help="Start the tunnel without writing GitHub settings.",
     )
+    parser.add_argument(
+        "--ssh",
+        action="store_true",
+        help="Use localhost.run via OpenSSH instead of Cloudflare.",
+    )
     args = parser.parse_args()
     repo = input("Public personal repository (owner/name): ").strip()
     raw = input("Approved base and head branches [main,demo]: ").strip() or "main,demo"
     try:
-        setup(repo, [s.strip() for s in raw.split(",")], args.manual)
+        setup(repo, [s.strip() for s in raw.split(",")], args.manual, args.ssh)
+    except KeyboardInterrupt:
+        raise SystemExit("Stopped.")
     except error.HTTPError as exc:
         raise SystemExit(
             f"HTTP {exc.code}. Check your account, branch names and repository permissions."
