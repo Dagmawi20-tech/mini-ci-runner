@@ -80,6 +80,8 @@ def complete(path, job_id, owner, result):
             (job_id, owner),
         ).rowcount:
             return get_job(db, job_id)
+        if get_job(db, job_id).cancel_requested:
+            result.update(result=Status.CANCELLED, exit_code=None)
         return finish_job(db, job_id, **result)
 
 
@@ -112,7 +114,7 @@ def recover(path):
         finish_job(
             db,
             job_id,
-            Status.FAILED,
+            Status.CANCELLED if get_job(db, job_id).cancel_requested else Status.FAILED,
             exit_code=None,
             duration_ms=0,
             stdout=out,

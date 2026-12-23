@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS jobs (
         length(commit_sha) = 40 AND commit_sha NOT GLOB '*[^0-9a-f]*'
     ),
     status TEXT NOT NULL DEFAULT 'queued'
-        CHECK (status IN ('queued', 'running', 'passed', 'failed', 'timed_out')),
+        CHECK (status IN ('queued', 'running', 'passed', 'failed', 'timed_out', 'cancelled')),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     started_at TEXT,
     finished_at TEXT,
@@ -19,13 +19,21 @@ CREATE TABLE IF NOT EXISTS jobs (
     exit_code INTEGER,
     stdout TEXT NOT NULL DEFAULT '',
     stderr TEXT NOT NULL DEFAULT '',
-    CHECK ((status = 'queued') = (started_at IS NULL)),
+    retry_of INTEGER REFERENCES jobs(id),
+    cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
+    CHECK (status='cancelled' OR (status = 'queued') = (started_at IS NULL)),
     CHECK ((status IN ('queued', 'running')) = (finished_at IS NULL)),
     CHECK ((finished_at IS NULL) = (duration_ms IS NULL)),
     CHECK (finished_at IS NOT NULL OR
            (exit_code IS NULL AND stdout = '' AND stderr = '')),
     CHECK (status != 'passed' OR exit_code IS 0),
     CHECK (status != 'failed' OR exit_code IS NOT 0)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS retry_requests (
+    job_id INTEGER NOT NULL REFERENCES jobs(id),
+    request_key TEXT NOT NULL, retry_id INTEGER UNIQUE NOT NULL REFERENCES jobs(id),
+    PRIMARY KEY(job_id,request_key)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS deliveries (
@@ -66,4 +74,26 @@ def connect(path: Path):
 
 def initialize(path: Path) -> None:
     with connect(path) as db:
+        # SQLite cannot widen an existing CHECK constraint in place.
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.execute("BEGIN IMMEDIATE")
+        fields = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
+        if fields and "retry_of" not in fields:
+            triggers = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name='jobs'"
+            ).fetchall()
+            db.execute(
+                _SCHEMA.split(";")[0].replace("EXISTS jobs (", "EXISTS jobs_new (")
+            )
+            db.execute(
+                "INSERT INTO jobs_new (id,commit_sha,status,created_at,started_at,finished_at,duration_ms,exit_code,stdout,stderr) SELECT * FROM jobs"
+            )
+            db.execute("DROP TABLE jobs")
+            db.execute("ALTER TABLE jobs_new RENAME TO jobs")
+            for row in triggers:
+                db.execute(row[0])
+        if db.execute("PRAGMA foreign_key_check").fetchone():
+            raise RuntimeError("Invalid database references")
+        db.commit()
+        db.execute("PRAGMA foreign_keys=ON")
         db.executescript(_SCHEMA)

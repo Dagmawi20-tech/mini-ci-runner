@@ -61,7 +61,7 @@ def checkout(cfg, sha, root):
         extract(data, root)
 
 
-def capture(command, timeout, on_log=None):
+def capture(command, timeout, on_log=None, stopped=lambda: False):
     def render(buf):
         if len(buf) > LIMIT:
             buf = buf[: LIMIT - 16] + b"\n[truncated]"
@@ -84,6 +84,16 @@ def capture(command, timeout, on_log=None):
         sel.register(proc.stderr, selectors.EVENT_READ, 1)
         try:
             while sel.get_map():
+                if stopped():
+                    proc.kill()
+                    proc.wait()
+                    return dict(
+                        result=Status.CANCELLED,
+                        exit_code=None,
+                        duration_ms=int((time.monotonic() - start) * 1000),
+                        stdout=render(logs[0]),
+                        stderr=render(logs[1]),
+                    )
                 left = timeout - (time.monotonic() - start)
                 if left <= 0:
                     raise subprocess.TimeoutExpired(command, timeout)
@@ -117,11 +127,13 @@ def capture(command, timeout, on_log=None):
     )
 
 
-def execute(cfg, sha, on_log=None, *, name=None, allowed=lambda: True):
+def execute(
+    cfg, sha, on_log=None, *, name=None, allowed=lambda: True, stopped=lambda: False
+):
     with TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         checkout(cfg, sha, root)
-        if not allowed():
+        if not allowed() or stopped():
             raise RuntimeError("Worker no longer owns this job")
         name = name or "mini-ci-" + uuid.uuid4().hex
         command = [
@@ -152,7 +164,7 @@ def execute(cfg, sha, on_log=None, *, name=None, allowed=lambda: True):
             "mini-ci-tests:local",
         ]
         try:
-            result = capture(command, cfg.timeout, on_log=on_log)
+            result = capture(command, cfg.timeout, on_log=on_log, stopped=stopped)
         finally:
             subprocess.run(
                 ["docker", "rm", "-f", name], capture_output=True, timeout=10

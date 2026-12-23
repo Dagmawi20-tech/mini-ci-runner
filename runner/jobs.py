@@ -18,10 +18,18 @@ class Job:
     exit_code: int | None
     stdout: str
     stderr: str
+    retry_of: int | None = None
+    cancel_requested: bool = False
 
 
 def _job(row: Row) -> Job:
-    return Job(**{**dict(row), "status": Status(row["status"])})
+    return Job(
+        **{
+            **dict(row),
+            "cancel_requested": bool(row["cancel_requested"]),
+            "status": Status(row["status"]),
+        }
+    )
 
 
 def create_job(db: Connection, commit_sha: str) -> Job:

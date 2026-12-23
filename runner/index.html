@@ -14,11 +14,11 @@
 <div class="panel table"><table><thead><tr><th>Run</th><th>Status</th><th>Commit</th><th>Duration</th><th>Created</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
 <footer id="foot"></footer>
 </main>
-<dialog id="detail"><div class="row"><h2 id="title"></h2><button class="right" onclick="this.closest('dialog').close()">Close</button></div><p><code id="hash"></code></p><p id="meta"></p><b>Standard output</b><pre id="out"></pre><b>Standard error</b><pre id="err"></pre><div class="row"><button id="copy">Copy logs</button><button id="save">Download logs</button></div></dialog>
+<dialog id="detail"><div class="row"><h2 id="title"></h2><button class="right" onclick="this.closest('dialog').close()">Close</button></div><p><code id="hash"></code></p><p id="meta"></p><b>Standard output</b><pre id="out"></pre><b>Standard error</b><pre id="err"></pre><div class="row"><button id="control" hidden></button><button id="copy">Copy logs</button><button id="save">Download logs</button></div></dialog>
 <dialog id="create"><form id="form"><h2>Queue a test run</h2><p>Use a full commit SHA from an approved branch.</p><input id="sha" required pattern="[a-fA-F0-9]{40}" placeholder="40 hexadecimal characters" aria-label="Commit SHA"><div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="primary">Queue run</button></div><p id="error"></p></form></dialog>
 <script>
 const sample=null;
-const $=id=>document.getElementById(id), labels={passed:'✓ Passed',failed:'× Failed',timed_out:'◷ Timed out',running:'◌ Running',queued:'• Queued'};
+const $=id=>document.getElementById(id), labels={passed:'✓ Passed',failed:'× Failed',timed_out:'◷ Timed out',running:'◌ Running',queued:'• Queued',cancelled:'⊘ Cancelled'};
 let jobs=[],selected,logs='',stream;
 function watch(id){
  stream?.close();
@@ -55,6 +55,22 @@ if(selected!==id){stream?.close();stream=null}selected=id;const j=sample?jobs.fi
 if(selected!==id)return;
 $('title').textContent='Run #'+id+'  ·  '+labels[j.status];$('hash').textContent=j.commit_sha;
 $('meta').textContent=duration(j)+'  ·  Exit code '+(j.exit_code??'—')+'  ·  '+new Date(j.created_at).toLocaleString();
+const control=$('control');
+control.hidden=!!sample;
+control.textContent=j.cancel_requested&&!j.finished_at?'Cancelling…':j.finished_at?'Retry run':'Cancel run';
+control.disabled=!!j.cancel_requested&&!j.finished_at;
+if(j.retry_of)$('meta').textContent+='  ·  Retry of #'+j.retry_of;
+control.onclick=async()=>{
+ control.disabled=true;
+ const action=j.finished_at?'retry':'cancel';
+ const key=control.dataset[j.id]||crypto.randomUUID();
+ control.dataset[j.id]=key;
+ try{
+ const updated=await api('/'+id+'/'+action,{method:'POST',headers:{'Idempotency-Key':key,'X-Runner-Action':action}});
+ delete control.dataset[j.id];
+ if(selected===id)await show(updated.id);
+ }catch(error){control.disabled=false;$('meta').textContent=error.message}
+};
 if(!sample&&!j.finished_at){if(!stream)watch(id)}else{stream?.close();stream=null;
 $('out').textContent=j.stdout||'No output';$('err').textContent=j.stderr||'No errors captured';
 logs='stdout\n'+j.stdout+'\n\nstderr\n'+j.stderr;

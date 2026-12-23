@@ -2,7 +2,7 @@ import sqlite3
 import time
 from .stream import publish
 from .config import settings
-from .database import initialize
+from .database import initialize, connect
 from .executor import execute
 from .leases import acquire, complete, heartbeat, recover, renew
 from .lifecycle import Status
@@ -16,12 +16,22 @@ def run_once(cfg):
     if not claim:
         return None
     job, owner, name = claim
+
+    def stopped():
+        with connect(cfg.db) as db:
+            return not db.execute(
+                """SELECT 1 FROM jobs JOIN leases ON id=job_id
+                WHERE owner=? AND recovering=0 AND cancel_requested=0""",
+                (owner,),
+            ).fetchone()
+
     with heartbeat(cfg.db, owner):
         try:
             result = execute(
                 cfg,
                 job.commit_sha,
                 name=name,
+                stopped=stopped,
                 allowed=lambda: renew(cfg.db, owner),
                 on_log=lambda out, err: publish(cfg.db, job.id, out, err),
             )
