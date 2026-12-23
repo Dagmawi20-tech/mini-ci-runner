@@ -3,7 +3,7 @@ import time
 from .stream import publish
 from .config import settings
 from .database import initialize, connect
-from .executor import execute
+from .executor import execute, CleanupPending
 from .leases import acquire, complete, heartbeat, recover, renew
 from .lifecycle import Status
 
@@ -35,6 +35,9 @@ def run_once(cfg):
                 allowed=lambda: renew(cfg.db, owner),
                 on_log=lambda out, err: publish(cfg.db, job.id, out, err),
             )
+        except CleanupPending:
+            # Stop renewing. Recovery will retry cleanup before releasing capacity.
+            return None
         except Exception as exc:
             result = dict(
                 result=Status.FAILED,

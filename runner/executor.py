@@ -7,6 +7,11 @@ from tempfile import TemporaryDirectory
 import httpx
 from .lifecycle import Status
 
+
+class CleanupPending(RuntimeError):
+    """Leave the lease in place for recovery after a Docker outage."""
+
+
 LIMIT = 65536
 MAX_SOURCE = 10_000_000
 
@@ -67,6 +72,7 @@ def capture(command, timeout, on_log=None, stopped=lambda: False):
             buf = buf[: LIMIT - 16] + b"\n[truncated]"
         return buf.decode("utf8", "replace").encode()[:LIMIT].decode("utf8", "ignore")
 
+    next_poll = 0.0
     last = -1.0
     dirty = False
     logs = [bytearray(), bytearray()]
@@ -84,7 +90,10 @@ def capture(command, timeout, on_log=None, stopped=lambda: False):
         sel.register(proc.stderr, selectors.EVENT_READ, 1)
         try:
             while sel.get_map():
-                if stopped():
+                poll = time.monotonic() >= next_poll
+                if poll:
+                    next_poll = time.monotonic() + 0.1
+                if poll and stopped():
                     proc.kill()
                     proc.wait()
                     return dict(
@@ -166,7 +175,10 @@ def execute(
         try:
             result = capture(command, cfg.timeout, on_log=on_log, stopped=stopped)
         finally:
-            subprocess.run(
-                ["docker", "rm", "-f", name], capture_output=True, timeout=10
-            )
+            from .leases import remove_orphan
+
+            try:
+                remove_orphan(name)
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                raise CleanupPending(name) from exc
         return result
