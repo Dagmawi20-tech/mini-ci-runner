@@ -12,6 +12,7 @@ class Settings:
     branches: tuple[str, ...] = ()
     secret: str = field(default="", repr=False)
     timeout: int = 30
+    demo: bool = False
 
     def __post_init__(self):
         if self.repo and not re.fullmatch(r"[\w-]+/[\w.-]+", self.repo, re.ASCII):
@@ -21,7 +22,7 @@ class Settings:
 
     @property
     def enabled(self):
-        return bool(self.repo and self.branches)
+        return self.demo or bool(self.repo and self.branches)
 
 
 def settings():
@@ -31,4 +32,5 @@ def settings():
         tuple(b.strip() for b in os.getenv("CI_BRANCHES", "").split(",") if b.strip()),
         os.getenv("CI_WEBHOOK_SECRET", ""),
         int(os.getenv("CI_TIMEOUT", "30")),
+        os.getenv("CI_DEMO") == "1",
     )

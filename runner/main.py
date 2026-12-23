@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import hashlib, hmac, re
 from .analytics import history
+from .demo import seed, fixtures
 
 from fastapi import FastAPI, HTTPException, Request, Query
 from fastapi.responses import FileResponse
@@ -41,6 +42,9 @@ def build_app(cfg):
     @asynccontextmanager
     async def lifespan(app):
         initialize(cfg.db)
+        if cfg.demo:
+            with connect(cfg.db) as db:
+                seed(db)
         yield
 
     app = FastAPI(title="Mini CI Runner", lifespan=lifespan)
@@ -58,7 +62,13 @@ def build_app(cfg):
     ):
         with connect(cfg.db) as db:
             jobs, stats = history(db, hours, limit)
-        return dict(repository=cfg.repo, configured=cfg.enabled, jobs=jobs, stats=stats)
+        return dict(
+            repository="Local calculator" if cfg.demo else cfg.repo,
+            demo=list(fixtures()) if cfg.demo else [],
+            configured=cfg.enabled,
+            jobs=jobs,
+            stats=stats,
+        )
 
     @app.get("/api/jobs/{job_id}")
     def detail(job_id: int):
@@ -77,12 +87,14 @@ def build_app(cfg):
             raise HTTPException(403, "Local requests only")
         if not cfg.enabled:
             raise HTTPException(503, "Configure repository and branches first")
+        if cfg.demo and body.commit_sha not in fixtures():
+            raise HTTPException(422, "Unknown demo fixture")
         with connect(cfg.db) as db:
             return create_job(db, body.commit_sha)
 
     @app.post("/webhooks/github")
     async def receive(request: Request):
-        if not cfg.enabled or not cfg.secret:
+        if cfg.demo or not cfg.enabled or not cfg.secret:
             raise HTTPException(503, "Webhook disabled")
         data = bytearray()
         async for part in request.stream():
