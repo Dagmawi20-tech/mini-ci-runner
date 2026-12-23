@@ -7,9 +7,14 @@ from runner.lifecycle import Status, transition
 @pytest.mark.parametrize("target", list(Status))
 def test_job_transition(current, target):
     if current is Status.QUEUED:
-        allowed = target is Status.RUNNING
+        allowed = target in {Status.RUNNING, Status.CANCELLED}
     elif current is Status.RUNNING:
-        allowed = target in {Status.PASSED, Status.FAILED, Status.TIMED_OUT}
+        allowed = target in {
+            Status.PASSED,
+            Status.FAILED,
+            Status.TIMED_OUT,
+            Status.CANCELLED,
+        }
     else:
         allowed = False
 

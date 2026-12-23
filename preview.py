@@ -1,6 +1,7 @@
 """Build a standalone dashboard preview with explicitly simulated data."""
 
 from pathlib import Path
+from runner.analytics import summarize
 import json, hashlib, datetime
 
 root = Path(__file__).parent
@@ -27,13 +28,27 @@ for i in range(48):
             stderr="Time limit exceeded" if state == "timed_out" else "",
         )
     )
+for j in jobs:
+    j["started_at"] = (
+        datetime.datetime.fromisoformat(j["created_at"])
+        + datetime.timedelta(milliseconds=350 + j["id"] * 3)
+    ).isoformat()
+windows = {
+    str(h): summarize([j for i, j in enumerate(jobs) if h == 0 or i * 17 <= h * 60])
+    for h in [0, 1, 24, 168, 720]
+}
 raw = (root / "runner/index.html").read_text()
 (root / "Preview.html").write_text(
     raw.replace(
         "const sample=null;",
         "const sample="
         + json.dumps(
-            dict(repository="sample / mini-ci-demo", jobs=jobs, configured=False)
+            dict(
+                repository="sample / mini-ci-demo",
+                jobs=jobs,
+                configured=False,
+                windows=windows,
+            )
         )
         + ";",
     )

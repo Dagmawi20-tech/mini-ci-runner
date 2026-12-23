@@ -7,6 +7,11 @@ from tempfile import TemporaryDirectory
 import httpx
 from .lifecycle import Status
 
+
+class CleanupPending(RuntimeError):
+    """Leave the lease in place for recovery after a Docker outage."""
+
+
 LIMIT = 65536
 MAX_SOURCE = 10_000_000
 
@@ -61,7 +66,15 @@ def checkout(cfg, sha, root):
         extract(data, root)
 
 
-def capture(command, timeout):
+def capture(command, timeout, on_log=None, stopped=lambda: False):
+    def render(buf):
+        if len(buf) > LIMIT:
+            buf = buf[: LIMIT - 16] + b"\n[truncated]"
+        return buf.decode("utf8", "replace").encode()[:LIMIT].decode("utf8", "ignore")
+
+    next_poll = 0.0
+    last = -1.0
+    dirty = False
     logs = [bytearray(), bytearray()]
     start = time.monotonic()
     with (
@@ -77,15 +90,33 @@ def capture(command, timeout):
         sel.register(proc.stderr, selectors.EVENT_READ, 1)
         try:
             while sel.get_map():
+                poll = time.monotonic() >= next_poll
+                if poll:
+                    next_poll = time.monotonic() + 0.1
+                if poll and stopped():
+                    proc.kill()
+                    proc.wait()
+                    return dict(
+                        result=Status.CANCELLED,
+                        exit_code=None,
+                        duration_ms=int((time.monotonic() - start) * 1000),
+                        stdout=render(logs[0]),
+                        stderr=render(logs[1]),
+                    )
                 left = timeout - (time.monotonic() - start)
                 if left <= 0:
                     raise subprocess.TimeoutExpired(command, timeout)
-                for key, _ in sel.select(left):
+                for key, _ in sel.select(min(left, 0.1)):
                     chunk = os.read(key.fd, 16384)
                     if not chunk:
                         sel.unregister(key.fd)
                     buf = logs[key.data]
+                    dirty |= bool(chunk) and len(buf) <= LIMIT
                     buf.extend(chunk[: LIMIT + 1 - len(buf)])
+                if on_log and dirty and time.monotonic() - last >= 0.1:
+                    on_log(render(logs[0]), render(logs[1]))
+                    last = time.monotonic()
+                    dirty = False
             code = proc.wait(timeout=max(0, timeout - (time.monotonic() - start)))
             status = Status.PASSED if code == 0 else Status.FAILED
         except subprocess.TimeoutExpired:
@@ -96,11 +127,6 @@ def capture(command, timeout):
             if proc.poll() is None:
                 proc.kill()
 
-    def render(buf):
-        if len(buf) > LIMIT:
-            buf = buf[: LIMIT - 16] + b"\n[truncated]"
-        return buf.decode("utf8", "replace").encode()[:LIMIT].decode("utf8", "ignore")
-
     return dict(
         result=status,
         exit_code=code,
@@ -110,11 +136,15 @@ def capture(command, timeout):
     )
 
 
-def execute(cfg, sha):
+def execute(
+    cfg, sha, on_log=None, *, name=None, allowed=lambda: True, stopped=lambda: False
+):
     with TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         checkout(cfg, sha, root)
-        name = "mini-ci-" + uuid.uuid4().hex
+        if not allowed() or stopped():
+            raise RuntimeError("Worker no longer owns this job")
+        name = name or "mini-ci-" + uuid.uuid4().hex
         command = [
             "docker",
             "run",
@@ -123,6 +153,10 @@ def execute(cfg, sha):
             "--name",
             name,
             "--network=none",
+            "--env",
+            "PYTHONUNBUFFERED=1",
+            "--env",
+            "PYTEST_ADDOPTS=-s",
             "--user=65534:65534",
             "--cpus=1",
             "--memory=256m",
@@ -139,9 +173,12 @@ def execute(cfg, sha):
             "mini-ci-tests:local",
         ]
         try:
-            result = capture(command, cfg.timeout)
+            result = capture(command, cfg.timeout, on_log=on_log, stopped=stopped)
         finally:
-            subprocess.run(
-                ["docker", "rm", "-f", name], capture_output=True, timeout=10
-            )
+            from .leases import remove_orphan
+
+            try:
+                remove_orphan(name)
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                raise CleanupPending(name) from exc
         return result

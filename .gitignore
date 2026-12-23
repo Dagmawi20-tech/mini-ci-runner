@@ -5,3 +5,5 @@ __pycache__/
 .env
 
 .ruff_cache/
+*.pem
+*.reporter.lock

@@ -3,29 +3,60 @@
 <title>Mini CI Runner · Runs</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#101217;color:#eef1f6;font:14px system-ui,sans-serif;--line:#2b303a;--muted:#9aa4b5;--green:#62d9aa;--red:#ff858b;--accent:#c2adff}header{border-bottom:1px solid var(--line);background:#15181e}main,nav{width:min(1120px,92%);margin:auto}nav,.row,.actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap}nav{height:72px}b.logo{font:bold 21px monospace;letter-spacing:-2px;background:var(--accent);color:#201737;padding:5px 9px;border-radius:9px}strong{font-size:17px}small,.muted,time{color:var(--muted)}.right{margin-left:auto}main{padding:42px 0}h1{font-size:32px;letter-spacing:-1px;margin:6px 0}h2{font-size:18px;margin:0}button,input,select{font:inherit;padding:10px 15px;border:1px solid #383d49;border-radius:8px;background:#20242d;color:inherit}button,select{cursor:pointer}button:hover,tr[data-id]:hover{background:#292d38}button:disabled{opacity:.45;cursor:default}.primary{background:var(--accent);color:#211a32;font-weight:650}.primary:hover{background:#d6caff}.panel,dialog{background:#191c23;border:1px solid var(--line);border-radius:14px;color:inherit}.metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:24px 0 16px;padding:22px 0}.metrics div{padding:0 25px;border-right:1px solid var(--line)}.metrics div:last-child{border:0}.metrics span{display:block;font-size:29px;margin-top:7px;font-weight:600;letter-spacing:-1px}.history{padding:20px 24px;margin-bottom:30px}#bars{display:flex;gap:5px;height:62px;align-items:end;margin:15px 0 10px}#bars button{padding:0;flex:1;max-width:36px;border:none;border-radius:4px;background:currentColor;opacity:.85}#bars button:hover{opacity:1}.passed{color:var(--green)}.failed{color:var(--red)}.timed_out{color:#ffc574}.running{color:#89bdff}.queued{color:#c4c9d5}.badge{display:inline-block;font-weight:550;padding:5px 10px;border-radius:20px;background:color-mix(in srgb,currentColor 10%,transparent);white-space:nowrap;font-size:13px}.table{overflow:auto;margin-top:14px}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:left}td,th{padding:16px 22px;border-bottom:1px solid var(--line)}th{font-size:12px;color:var(--muted);font-weight:550;background:#1e222a}tr:last-child td{border:0}tr[data-id]{cursor:pointer}code{color:var(--accent);font:14px monospace;overflow-wrap:anywhere}dialog{width:min(730px,95%);padding:24px}dialog::backdrop{background:#000a}pre{background:#0e1015;white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;border-radius:10px;max-height:35vh;overflow:auto;font:13px/1.6 monospace}#notice{color:#ffca87}#notice:empty{display:none}a{color:var(--accent)}.link{background:none;border:0;padding:0;color:var(--accent)}#sha{width:100%;margin:18px 0}footer{margin-top:22px;color:var(--muted)}@media(max-width:680px){.metrics{grid-template-columns:1fr 1fr;row-gap:18px}.metrics div:nth-child(2){border:0}.metrics div{padding:0 16px}main{padding-top:22px}td,th{padding:12px}#query{width:135px}nav{gap:8px}.actions{gap:8px}#bars{gap:2px}.history{padding:16px}}
+.metrics{row-gap:24px}.metrics div:nth-child(4n){border-right:0}.metrics span{font-variant-numeric:tabular-nums}
+#stats{margin-bottom:10px}#note{display:block;margin:0 0 20px;line-height:1.6}
+.cancelled{color:#bbc3d2}.metrics div{min-width:0}#control{background:#323048}
+@media(max-width:680px){.metrics span{font-size:23px}.metrics div:nth-child(even){border:0}.actions{justify-content:space-between}.actions h2{width:100%}#query{margin-left:0}}
 </style>
 <header><nav><b class="logo">›_</b><strong>Mini CI Runner</strong><span class="right" id="mode"></span></nav></header>
 <main>
-<div class="row"><div><small id="repo"></small><h1>Workflow runs</h1></div><button class="right primary" id="new">＋ New run</button></div>
+<div class="row"><div><small id="repo"></small><h1>Workflow runs</h1></div><select class="right" id="window" aria-label="Time window"><option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option><option value="0" selected>All time</option></select><button class="primary" id="new">＋ New run</button></div>
 <p id="notice" role="status"></p>
 <section class="panel metrics" id="stats"></section>
+<small id="note">Pass rate includes passed, failed and timed-out jobs. Queue time covers jobs that started. The chart shows the latest completed runs in the table.</small>
 <section class="panel history"><div class="row"><b>Run duration</b><small class="right" id="range"></small></div><div id="bars"></div><div class="row"><small>Oldest</small><small class="right">Newest</small></div></section>
 <div class="actions"><h2>Recent runs</h2><input class="right" id="query" placeholder="Find commit or #ID" aria-label="Search runs"><select id="filter" aria-label="Filter by status"><option value="">All statuses</option></select></div>
 <div class="panel table"><table><thead><tr><th>Run</th><th>Status</th><th>Commit</th><th>Duration</th><th>Created</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
 <footer id="foot"></footer>
 </main>
-<dialog id="detail"><div class="row"><h2 id="title"></h2><button class="right" onclick="this.closest('dialog').close()">Close</button></div><p><code id="hash"></code></p><p id="meta"></p><b>Standard output</b><pre id="out"></pre><b>Standard error</b><pre id="err"></pre><div class="row"><button id="copy">Copy logs</button><button id="save">Download logs</button></div></dialog>
+<dialog id="detail"><div class="row"><h2 id="title"></h2><button class="right" onclick="this.closest('dialog').close()">Close</button></div><p><code id="hash"></code></p><p id="meta"></p><b>Standard output</b><pre id="out"></pre><b>Standard error</b><pre id="err"></pre><div class="row"><button id="control" hidden></button><button id="copy">Copy logs</button><button id="save">Download logs</button></div></dialog>
 <dialog id="create"><form id="form"><h2>Queue a test run</h2><p>Use a full commit SHA from an approved branch.</p><input id="sha" required pattern="[a-fA-F0-9]{40}" placeholder="40 hexadecimal characters" aria-label="Commit SHA"><div class="row"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="primary">Queue run</button></div><p id="error"></p></form></dialog>
 <script>
 const sample=null;
-const $=id=>document.getElementById(id), labels={passed:'✓ Passed',failed:'× Failed',timed_out:'◷ Timed out',running:'◌ Running',queued:'• Queued'};
-let jobs=[],selected,logs='';
+const $=id=>document.getElementById(id), labels={passed:'✓ Passed',failed:'× Failed',timed_out:'◷ Timed out',running:'◌ Running',queued:'• Queued',cancelled:'⊘ Cancelled'};
+let jobs=[],selected,logs='',stream;
+function watch(id){
+ stream?.close();
+ const es=stream=new EventSource('/api/jobs/'+id+'/logs');
+ let out='',err='';
+ es.onmessage=e=>{
+  if(selected!==id||stream!==es)return;
+  const d=JSON.parse(e.data);
+  out=(d.reset?'':out)+d.stdout;err=(d.reset?'':err)+d.stderr;
+  $('out').textContent=out||'Waiting for output…';
+  $('err').textContent=err||'No errors captured';
+  logs='stdout\n'+out+'\n\nstderr\n'+err;
+  $('title').textContent='Run #'+id+'  ·  '+labels[d.status];
+  if(d.done){es.close();stream=null;show(id).catch(report)}
+ };
+ es.onerror=()=>{if(stream===es)$('meta').textContent='Reconnecting to live logs…'};
+}
 for(const [k,v] of Object.entries(labels)) $('filter').add(new Option(v,k));
 const duration=j=>j.duration_ms==null?'—':(j.duration_ms/1000).toFixed(2)+'s';
 async function api(path,opts){const r=await fetch('/api/jobs'+path,opts);if(!r.ok)throw Error('Request failed ('+r.status+')');return r.json()}
-function render(){
-const done=jobs.filter(j=>j.duration_ms!=null),passed=done.filter(j=>j.status==='passed').length;
-$('stats').innerHTML=[['Recent runs',jobs.length,''],['Pass rate',done.length?Math.round(100*passed/done.length)+'%':'—','passed'],['Failed',done.filter(j=>j.status==='failed').length,'failed'],['Avg. duration',done.length?duration({duration_ms:done.reduce((s,j)=>s+j.duration_ms,0)/done.length}):'—','']].map(([k,v,c])=>'<div><small>'+k+'</small><span class="'+c+'">'+v+'</span></div>').join('');
+function render(stats){
+const done=jobs.filter(j=>['passed','failed','timed_out'].includes(j.status));
+const seconds=ms=>ms==null?'—':(ms/1000).toFixed(2)+'s';
+const metrics=[
+ ['Total runs',stats.total,''],['Pass rate',stats.pass_rate==null?'—':stats.pass_rate+'%','passed'],
+ ['Failed',stats.failed,'failed'],['Timed out',stats.timed_out,'timed_out'],
+ ['Avg. duration',seconds(stats.average_ms),''],['P95 duration',seconds(stats.p95_ms),''],
+ ['Avg. queue',seconds(stats.wait_ms),''],['In progress',stats.active,'running']
+];
+$('stats').replaceChildren(...metrics.map(([label,value,cls])=>{
+ const div=document.createElement('div'),key=document.createElement('small'),val=document.createElement('span');
+ key.textContent=label;val.className=cls;val.textContent=value;div.append(key,val);return div;
+}));
 const max=Math.max(1,...done.map(j=>j.duration_ms));
 $('range').textContent=done.length?'Peak '+duration({duration_ms:max}):'No completed runs';
 $('bars').innerHTML=done.slice().reverse().map(j=>'<button data-id="'+j.id+'" class="'+j.status+'" title="#'+j.id+' · '+labels[j.status]+' · '+duration(j)+'" style="height:'+Math.max(6,100*j.duration_ms/max)+'%"></button>').join('');
@@ -35,20 +66,55 @@ const q=$('query').value.trim().toLowerCase(),s=$('filter').value;
 $('rows').innerHTML=jobs.filter(j=>(!s||j.status===s)&&(j.commit_sha.includes(q)||('#'+j.id).includes(q))).map(j=>'<tr data-id="'+j.id+'"><td><button class="link">#'+j.id+'</button></td><td><span class="badge '+j.status+'">'+labels[j.status]+'</span></td><td><code>'+j.commit_sha.slice(0,9)+'</code></td><td>'+duration(j)+'</td><td><time>'+new Date(j.created_at).toLocaleString()+'</time></td><td>›</td></tr>').join('')||'<tr><td colspan="6">'+(jobs.length?'No matching runs':'No runs yet. Queue a commit to begin.')+'</td></tr>'}
 $('filter').onchange=$('query').oninput=filter;
 async function show(id){
-selected=id;const j=sample?jobs.find(j=>j.id===id):await api('/'+id);
+if(selected!==id){stream?.close();stream=null}selected=id;const j=sample?sample.jobs.find(j=>j.id===id):await api('/'+id);
 if(selected!==id)return;
 $('title').textContent='Run #'+id+'  ·  '+labels[j.status];$('hash').textContent=j.commit_sha;
 $('meta').textContent=duration(j)+'  ·  Exit code '+(j.exit_code??'—')+'  ·  '+new Date(j.created_at).toLocaleString();
+const control=$('control');
+control.hidden=!!sample;
+control.textContent=j.cancel_requested&&!j.finished_at?'Cancelling…':j.finished_at?'Retry run':'Cancel run';
+control.disabled=!!j.cancel_requested&&!j.finished_at;
+if(j.retry_of)$('meta').textContent+='  ·  Retry of #'+j.retry_of;
+control.onclick=async()=>{
+ control.disabled=true;
+ const action=j.finished_at?'retry':'cancel';
+ const key=control.dataset[j.id]||crypto.randomUUID();
+ control.dataset[j.id]=key;
+ try{
+ const updated=await api('/'+id+'/'+action,{method:'POST',headers:{'Idempotency-Key':key,'X-Runner-Action':action}});
+ delete control.dataset[j.id];
+ if(selected===id)await show(updated.id);
+ }catch(error){control.disabled=false;$('meta').textContent=error.message}
+};
+if(!sample&&!j.finished_at){if(!stream)watch(id)}else{stream?.close();stream=null;
 $('out').textContent=j.stdout||'No output';$('err').textContent=j.stderr||'No errors captured';
 logs='stdout\n'+j.stdout+'\n\nstderr\n'+j.stderr;
-if(!$('detail').open){$('copy').textContent='Copy logs';$('detail').showModal()}}
-$('detail').onclose=()=>selected=null;
+}if(!$('detail').open){$('copy').textContent='Copy logs';$('detail').showModal()}}
+$('detail').onclose=()=>{stream?.close();stream=null;selected=null};
 document.onclick=e=>{const el=e.target.closest('[data-id]');if(el)show(+el.dataset.id).catch(report)};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(logs);$('copy').textContent='Copied'}catch{$('copy').textContent='Use Download logs'}};
 $('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([logs],{type:'text/plain'}));a.download='run-'+selected+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
 $('new').onclick=()=>$('create').showModal();
 $('form').onsubmit=async e=>{e.preventDefault();try{await api('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({commit_sha:$('sha').value.toLowerCase()})});$('create').close();$('form').reset();$('filter').value=$('query').value='';refresh()}catch(err){$('error').textContent=err.message}};
 function report(err){$('notice').textContent=err.message;$('mode').textContent='Disconnected';$('new').disabled=true}
-async function refresh(){try{const d=sample||await api('');jobs=d.jobs;$('repo').textContent=d.repository||'Local workspace';$('mode').textContent=sample?'Sample data':'● API connected';$('mode').className=sample?'timed_out':'passed';$('new').disabled=!d.configured;$('notice').textContent=sample?'Preview only · Select a run to inspect simulated logs.':d.configured?'':'Set CI_REPO and CI_BRANCHES to enable runs.';$('foot').textContent=sample?'Simulated run history': 'Latest 50 runs · Polling every 3 seconds';render();if(selected)await show(selected)}catch(err){report(err)}finally{if(!sample)setTimeout(refresh,3000)}}
+let timer,version=0;
+async function refresh(){
+ clearTimeout(timer);
+ const mine=++version,hours=$('window').value;
+ try{
+  const d=sample||await api('?hours='+hours);
+  if(mine!==version)return;
+  jobs=sample?d.jobs.slice(0,d.windows[hours].total):d.jobs;
+  $('repo').textContent=d.repository||'Local workspace';
+  $('mode').textContent=sample?'Sample data':'● API connected';
+  $('mode').className=sample?'timed_out':'passed';
+  $('new').disabled=!d.configured;
+  $('notice').textContent=sample?'Preview only · Select a run to inspect simulated logs.':d.configured?'':'Set CI_REPO and CI_BRANCHES to enable runs.';
+  $('foot').textContent=sample?'Simulated run history':'Latest 50 matching runs · Polling every 3 seconds';
+  render(sample?d.windows[hours]:d.stats);
+  if(selected)await show(selected)
+ }catch(err){report(err)}finally{if(!sample&&mine===version)timer=setTimeout(refresh,3000)}
+}
+$('window').onchange=refresh;
 refresh()
 </script></html>

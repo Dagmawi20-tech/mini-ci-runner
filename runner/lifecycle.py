@@ -8,12 +8,14 @@ class Status(StrEnum):
     RUNNING = "running"
     PASSED = "passed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
     TIMED_OUT = "timed_out"
 
 
 _ALLOWED = {
-    Status.QUEUED: {Status.RUNNING},
-    Status.RUNNING: {Status.PASSED, Status.FAILED, Status.TIMED_OUT},
+    Status.QUEUED: {Status.RUNNING, Status.CANCELLED},
+    Status.RUNNING: {Status.PASSED, Status.FAILED, Status.TIMED_OUT, Status.CANCELLED},
+    Status.CANCELLED: set(),
     Status.PASSED: set(),
     Status.FAILED: set(),
     Status.TIMED_OUT: set(),

@@ -2,7 +2,7 @@
 
 [![Runner CI](https://github.com/Dagmawi20-tech/mini-ci-runner/actions/workflows/ci.yml/badge.svg)](https://github.com/Dagmawi20-tech/mini-ci-runner/actions/workflows/ci.yml) · [Contributing](CONTRIBUTING.md) · [Demo pull request](https://github.com/Dagmawi20-tech/mini-ci-demo/pull/1)
 
-Follow one commit from a signed pull request to an isolated test run and a persistent result. This local learning project supports one public Python repository you control, one worker and one fixed Pytest command.
+Follow one commit from a signed pull request to an isolated test run and a persistent result. This local learning project supports one public Python repository you control, up to two workers and one fixed Pytest command.
 
 **Try it immediately.** Open [Preview.html](Preview.html) in a browser. Select #127 for a failed assertion, then #128 for a passing run. Search by commit, filter by status or download a log. All preview data is simulated. Run `python preview.py` after editing the dashboard to regenerate the offline copy.
 
@@ -30,13 +30,13 @@ The optional listener in `runner/ingress.py` exposes only the webhook path. Run 
 3. A separate process polls every second. One conditional UPDATE claims the oldest queued ID, then commits before network or Docker work. SQLite keeps deployment simple but serializes writers. Polling adds latency.
 4. The worker checks that the exact SHA is an ancestor of an allowed branch through GitHub's comparison API. It downloads a bounded ZIP for that SHA. A force-push that removes the commit can cause a safe rejection.
 5. Docker runs the image's fixed entrypoint. The host drains both output streams while retaining at most 64 KiB per stream. An expired deadline kills the CLI and triggers forced container removal. Success requires exit code zero.
-6. A running job can become passed, failed or timed_out once. The dashboard reads the latest 50 runs and loads logs on demand. The pass rate includes timeouts among completed runs. API connectivity does not indicate worker health.
+6. A running job can become passed, failed, timed_out or cancelled once. The dashboard reads the latest 50 runs and loads logs on demand. The pass rate includes timeouts among completed runs. API connectivity does not indicate worker health.
 
 The jobs table stores a numeric ID, commit SHA, status, UTC create/start/finish timestamps, elapsed milliseconds, exit code and both log streams. Duration covers the Docker command, excluding queue and checkout. Setup failures use zero duration and a null exit code. The deliveries table links a unique delivery and payload digest to a job. Use a fresh database if changing repositories.
 
 ## Local setup
 
-Use Python 3.12 with SQLite 3.37+ and a local Docker engine running Linux containers. From the project root run
+Use Python 3.12 with SQLite 3.38+ and a local Docker engine running Linux containers. From the project root run
 
 ```sh
 python3.12 -m venv .venv
@@ -91,6 +91,53 @@ Open [the dashboard](http://127.0.0.1:8000/) and select **New run**. Paste a ful
 
 GitHub cannot reach localhost directly. Use an HTTPS webhook relay or reverse proxy that forwards **only POST /webhooks/github** to the same path on 127.0.0.1:8791. Preserve the raw request body, signature, delivery and event headers. Keep the unauthenticated dashboard, manual API and docs private. Set the repository webhook to that HTTPS endpoint, JSON content, the same secret, TLS verification enabled and only pull request events. A signed ping is acknowledged and ignored. A push to an open PR generates synchronize. Standalone pushes do not trigger runs.
 
+## Operating the runner
+
+### Upgrade an existing database
+
+Drain old workers before upgrading. Stop the API and webhook listener, back up the database, then restart all three processes using the same database path. Initialization widens the status constraint in a transaction and checks foreign keys. It preserves job IDs, logs, and delivery links. Running jobs from before ownership tracking cannot be recovered automatically.
+
+### Follow logs and control a job
+
+Open a queued or running row. The browser subscribes to `GET /api/jobs/{id}/logs` using EventSource. A reconnect begins with a complete bounded snapshot and subsequent events contain stdout and stderr deltas. A reset replaces both buffers. The terminal event closes the stream. The worker uses unbuffered Python with Pytest capture disabled. Logs are plain text and limited to 64 KiB per stream.
+
+**Cancel run** completes queued jobs immediately. For a running job it requests a stop, then the worker removes the container and records cancellation. A checkout already in progress may finish first. Cancellation wins if the request commits before the worker finalizes the result. A retry keeps the original immutable and records the parent ID on a new job for the same SHA.
+
+| Local POST | Required headers |
+| --- | --- |
+| `/api/jobs/{id}/cancel` | `X-Runner-Action: cancel` |
+| `/api/jobs/{id}/retry` | `X-Runner-Action: retry` and `Idempotency-Key: <unique-request-id>` |
+
+Reuse the same key for retries of a single HTTP request. A new key means a new run. These controls are local only. Keep the dashboard and API off public networks.
+
+### Worker recovery and capacity
+
+Start a second worker by repeating the worker command in a separate terminal. Both workers must use the same local SQLite file, approved repository, branches and Docker engine. Two active jobs per database is the hard cap. Budget two CPUs, 512 MiB of container memory and 128 processes plus host overhead. Extra processes only poll. SQLite has a ten-second busy timeout, and the claim transaction commits before checkout.
+
+Each claim stores a random owner, a unique container name and a heartbeat renewed every three seconds. After 30 seconds without renewal another worker can fence that owner, remove its container and mark the run failed with any partial logs. A failed cleanup retains the lease for another attempt. Recovery does not rerun source automatically. Use Retry after investigating the failure.
+
+### Read the dashboard
+
+Time windows filter by UTC creation time. The metrics cover every job in the window, while the list and chart use the newest 50 rows. Pass rate is passed divided by passed plus failed plus timed out. Cancelled and active jobs are excluded from both the denominator and duration metrics. P95 uses nearest rank. Average queue wait uses creation-to-start time for every started job, including active runs. An em dash means no eligible samples.
+
+### Optional GitHub Checks
+
+The local runner works without GitHub credentials. To enable reporting, use a dedicated GitHub App installed only on the personal demo repository. Grant Checks read/write and the required metadata permission. No organization installation or webhook subscription is needed for this reporter. Keep the private key outside the checkout and restrict its file permissions. Never pass the key to Docker, the API or workers.
+
+From a separate terminal with the same CI_DB, CI_REPO and CI_BRANCHES exported, run
+
+```sh
+source .venv/bin/activate
+python -m pip install -r requirements-checks.txt
+export CI_CHECKS_REPO="$CI_REPO"
+export CI_APP_ID="<app-id>"
+export CI_INSTALLATION_ID="<installation-id>"
+export CI_APP_KEY_FILE="/absolute/path/outside/the/project/app.pem"
+python -m runner.checks
+```
+
+Run one reporter per local database. It requests a short-lived token restricted to the configured repository and Checks write permission. Only newly submitted jobs after enablement are recorded for reporting. Fast jobs can skip intermediate updates. The reporter persists a random external ID per job, reconciles the exact SHA before repeating a create, and patches the same remote check. Transient failures back off up to 60 seconds. GitHub availability does not block test execution. The test suite uses mocked GitHub responses and needs no production credentials.
+
 ## Portfolio recording guide · 45 seconds
 
 - **0–10 s** On demo, change the calculator to return a minus b. Open a PR into main. Show the new SHA entering the queue.
@@ -104,4 +151,4 @@ Suggested closing line: “I built a queue, a worker and an isolated test enviro
 
 The container runs as UID 65534, with a read-only source mount and root filesystem, a 32 MiB temporary filesystem, no network, no capabilities, no Docker socket or host secrets, one CPU, 256 MiB memory and 64 processes. The default timeout is 30 seconds. Only use trusted code. Docker access gives the host worker substantial privileges. The archive limit is 10 MB and 2,000 entries. The image includes Pytest and the standard library, with no installation from repository files.
 
-A missing image, API rate limit or rejected commit appears as a failed job. Check stderr. If a job stays queued, check the worker and shared database path. A killed worker can leave a running row or container behind. Automatic recovery, live log streaming and posting GitHub checks remain future work. Results appear locally.
+A missing image, API rate limit or rejected commit appears as a failed job. Check stderr. If a job stays queued, check the worker and shared database path. If a worker dies, start another worker against the same database. Expired jobs are reconciled automatically. Results remain local unless you enable the Checks reporter.
