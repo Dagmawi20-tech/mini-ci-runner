@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 import hashlib, hmac, re
-from dataclasses import asdict
+from .analytics import history
 
 from fastapi import FastAPI, HTTPException, Request, Query
 from fastapi.responses import FileResponse
@@ -9,7 +9,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, ValidationError
 from .config import SHA, settings
 from .database import connect, initialize
-from .jobs import create_job, get_job, recent_jobs
+from .jobs import create_job, get_job
 
 
 class Manual(BaseModel, extra="forbid"):
@@ -53,13 +53,12 @@ def build_app(cfg):
         return FileResponse(Path(__file__).with_name("index.html"))
 
     @app.get("/api/jobs")
-    def listing(limit: int = Query(50, ge=1, le=100)):
+    def listing(
+        limit: int = Query(50, ge=1, le=100), hours: int = Query(0, ge=0, le=8760)
+    ):
         with connect(cfg.db) as db:
-            jobs = [
-                {k: v for k, v in asdict(j).items() if k not in ("stdout", "stderr")}
-                for j in recent_jobs(db, limit)
-            ]
-        return dict(repository=cfg.repo, configured=cfg.enabled, jobs=jobs)
+            jobs, stats = history(db, hours, limit)
+        return dict(repository=cfg.repo, configured=cfg.enabled, jobs=jobs, stats=stats)
 
     @app.get("/api/jobs/{job_id}")
     def detail(job_id: int):
