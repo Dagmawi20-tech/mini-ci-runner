@@ -39,6 +39,12 @@ This is optional. Use Python 3.12 on the host for the interactive wizard. The wi
 
 Prefer no token? Use `python3 setup_runner.py --manual` and copy the verified URL and secret from the indicated private file into your repository webhook settings. Choose JSON, SSL verification and only pull request events. Continue to use manual mode for that hook. If DNS is slow, allow up to two minutes per address. After a timeout the wizard recreates only the tunnel and tries a fresh address, up to three addresses in total. If all three fail, check your DNS and Cloudflare connectivity before rerunning setup. The wizard will not register an unverified URL.
 
+### If Cloudflare DNS fails
+
+Run `python3 setup_runner.py --ssh` with OpenSSH installed and outbound TCP port 22 available. Add `--manual` to skip GitHub registration. This option uses [localhost.run](https://localhost.run/docs/) for HTTPS termination. That provider can see webhook payloads. Only the webhook listener is forwarded, via loopback port 8792. Set `MINICI_INGRESS_PORT` in your shell if the port is busy. The wizard checks the [SSH host key](https://localhost.run/docs/security/), disables SSH identity forwarding and verifies the public URL with a signed ping before contacting the GitHub webhook API.
+
+Keep the terminal open while testing. Free addresses can rotate and deliveries can be delayed. Rerun setup to refresh the address. Press Ctrl+C to close the tunnel, then run `docker compose --profile github down`. When switching providers, stop the previous stack first.
+
 A GitHub App is optional and separate from webhook registration. The Compose quickstart displays results locally. For commit checks, use the native setup and a dedicated app as described below. The original project's account and keys are never required.
 
 ## Test a checkout
