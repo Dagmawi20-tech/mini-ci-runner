@@ -34,3 +34,10 @@ jobs:
         env:
           RUN_DOCKER_TESTS: '1'
         run: python -m pytest -q tests/test_docker.py
+      - name: Start the credential-free Compose demo
+        run: docker compose up -d
+      - name: Verify real failing and passing jobs
+        run: python smoke_demo.py
+      - name: Stop the CI demo
+        if: always()
+        run: docker compose down

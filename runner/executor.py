@@ -3,7 +3,7 @@
 import io, os, selectors, subprocess, time, uuid, zipfile
 from pathlib import Path
 from urllib.parse import quote
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 import httpx
 from .lifecycle import Status
 
@@ -43,6 +43,10 @@ def extract(data, root):
 
 
 def checkout(cfg, sha, root):
+    if cfg.demo:
+        from .demo import materialize
+
+        return materialize(sha, root)
     with httpx.Client(timeout=10, trust_env=False) as client:
         for branch in cfg.branches:
             url = f"https://api.github.com/repos/{cfg.repo}/compare/{sha}...{quote(branch, safe='')}"
@@ -66,7 +70,9 @@ def checkout(cfg, sha, root):
         extract(data, root)
 
 
-def capture(command, timeout, on_log=None, stopped=lambda: False):
+def capture(
+    command, timeout, on_log=None, stopped=lambda: False, source=subprocess.DEVNULL
+):
     def render(buf):
         if len(buf) > LIMIT:
             buf = buf[: LIMIT - 16] + b"\n[truncated]"
@@ -82,7 +88,7 @@ def capture(command, timeout, on_log=None, stopped=lambda: False):
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
+            stdin=source,
         ) as proc,
         selectors.DefaultSelector() as sel,
     ):
@@ -168,12 +174,29 @@ def execute(
             "--tmpfs",
             "/tmp:rw,nosuid,nodev,size=32m",
             "--log-driver=none",
-            "--mount",
-            f"type=bind,src={root},dst=/workspace,readonly",
+            "-i",
+            "--entrypoint",
+            "python",
             "mini-ci-tests:local",
+            "-B",
+            "-c",
+            "import io,os,sys,zipfile; "
+            "zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).extractall('/tmp/source'); "
+            "os.chdir('/tmp/source'); "
+            "os.execl(sys.executable,'python','-B','-m','pytest','-q','-p','no:cacheprovider')",
         ]
         try:
-            result = capture(command, cfg.timeout, on_log=on_log, stopped=stopped)
+            # The worker and daemon need not share a filesystem. Only regular
+            # files from the validated checkout cross into the disposable tmpfs.
+            with TemporaryFile() as bundle:
+                with zipfile.ZipFile(bundle, "w") as archive:
+                    for item in root.rglob("*"):
+                        if item.is_file() and not item.is_symlink():
+                            archive.write(item, item.relative_to(root))
+                bundle.seek(0)
+                result = capture(
+                    command, cfg.timeout, on_log=on_log, stopped=stopped, source=bundle
+                )
         finally:
             from .leases import remove_orphan
 

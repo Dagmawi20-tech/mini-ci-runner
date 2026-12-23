@@ -1,10 +1,49 @@
 # Mini CI Runner
 
-[![Runner CI](https://github.com/Dagmawi20-tech/mini-ci-runner/actions/workflows/ci.yml/badge.svg)](https://github.com/Dagmawi20-tech/mini-ci-runner/actions/workflows/ci.yml) · [Contributing](CONTRIBUTING.md) · [Demo pull request](https://github.com/Dagmawi20-tech/mini-ci-demo/pull/1)
+[![Runner CI](https://github.com/Dagmawi20-tech/mini-ci-runner/actions/workflows/ci.yml/badge.svg)](https://github.com/Dagmawi20-tech/mini-ci-runner/actions/workflows/ci.yml) · [MIT license](LICENSE) · [Contributing](CONTRIBUTING.md) · [Watch the 38-second replay](walkthrough.mp4)
 
-Follow one commit from a signed pull request to an isolated test run and a persistent result. This local learning project supports one public Python repository you control, up to two workers and one fixed Pytest command.
+What happens between a pull request and a green check? Run this small CI service on your computer and follow a test from the queue to its Docker logs. FastAPI receives events, SQLite keeps the history, and a separate worker runs Pytest.
 
-**Try it immediately.** Open [Preview.html](Preview.html) in a browser. Select #127 for a failed assertion, then #128 for a passing run. Search by commit, filter by status or download a log. All preview data is simulated. Run `python preview.py` after editing the dashboard to regenerate the offline copy.
+![Local calculator dashboard showing two failed and two passed Docker runs](dashboard.jpg)
+
+## Try it in one command
+
+Install Docker Desktop with Linux containers or Docker Engine with the Compose v2 plugin. Start Docker. Fork the repository and clone your fork, or try the original directly.
+
+```sh
+git clone https://github.com/Dagmawi20-tech/mini-ci-runner.git
+cd mini-ci-runner
+docker compose up
+```
+
+Open **[127.0.0.1:8080](http://127.0.0.1:8080)** after the image build. The first startup queues a broken calculator and its fix. Both run in real disposable containers. The first test should fail and the second should pass. The one-time test-image service exits with code 0 when Pytest is ready. No GitHub login, token, Python installation or paid host is needed for the demo. The first build downloads dependencies.
+
+1. Open the red row. The log shows why adding 2 and 3 produced −1.
+2. Select **Run the fix** to run the corrected example again. IDs in this mode identify local fixtures.
+3. Try the status filter, download a log or retry a run. Results survive restarts in a Docker volume.
+
+![Failure details with the original Pytest assertion and exit code](failure.jpg)
+
+Stop with Ctrl+C and `docker compose down`. To run in the background use `docker compose up -d`. If port 8080 is busy, set `MINICI_PORT=8081` in a local .env file. Windows users can run the commands in WSL2 with Docker Desktop integration. On Linux, use the standard local Docker socket. Remote daemons and nonstandard socket paths are not covered by this setup.
+
+**Trust boundary.** Inspect a fork before starting it. The worker controls the local Docker daemon through its socket, which grants broad host privileges. Only run code you control. The tests themselves have no Docker socket, host checkout, credentials or network. The dashboard listens only on loopback. Never expose it through a public tunnel.
+
+## Connect your own personal GitHub repository
+
+This is optional. Use Python 3.12 on the host for the interactive wizard. The wizard uses only the standard library. Use a separate public Python repository you own. Copy [calculator.py](demo/calculator.py) and [test_calculator.py](demo/test_calculator.py) into its root for a minimal example. Create the head and base branches first, such as demo and main. Restrict pushes to trusted authors. Do not use the runner repository as the sample project.
+
+1. Stop the demo with `docker compose down`. Create a short-lived [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) for **only the demo repository** with **Webhooks read and write** and required metadata access. No organization access is needed.
+2. Run `python3 setup_runner.py`. Enter your exact personal owner/repository, approved branches and the token at the hidden prompt. The wizard checks the account and branch names, starts a Cloudflare Quick Tunnel, verifies a signed ping and registers a pull-request-only JSON webhook. It does not save the token. The tunnel provider receives the webhook traffic.
+3. Open a PR from an approved branch into another approved branch. Push a fix and inspect both runs at [the dashboard](http://127.0.0.1:8080). Redeliver an event from GitHub to check that it returns the original job ID. PRs from forks are refused, even though anyone can fork the runner software itself.
+4. Run `docker compose --profile github down` when finished. Run the wizard again on restart. The URL is temporary. The wizard updates its own saved webhook and leaves unrelated hooks alone. Delete the hook in GitHub when retiring the setup. Keep the ignored .mini-ci directory private. It holds a generated webhook secret and hook ID per repository. The Docker volume keeps demo and GitHub job databases separate.
+
+Prefer no token? Use `python3 setup_runner.py --manual` and copy the verified URL and secret from the indicated private file into your repository webhook settings. Choose JSON, SSL verification and only pull request events. Continue to use manual mode for that hook. If DNS is slow, wait and rerun setup. The wizard will not register an unverified URL.
+
+A GitHub App is optional and separate from webhook registration. The Compose quickstart displays results locally. For commit checks, use the native setup and a dedicated app as described below. The original project's account and keys are never required.
+
+## Test a checkout
+
+With the Compose demo running and Python installed, run `python3 smoke_demo.py` to verify both real Docker results. [Runner CI](.github/workflows/ci.yml) also runs the API, worker and Docker tests on a clean Linux host. Without Docker, open [Preview.html](Preview.html) locally for a simulated dashboard. The [video](walkthrough.mp4) is a captioned replay of the original [demo PR](https://github.com/Dagmawi20-tech/mini-ci-demo/pull/1).
 
 ## Architecture
 
@@ -16,7 +55,7 @@ flowchart TD
     API -->|One transaction| DB[(SQLite jobs and deliveries)]
     DB -->|Claim oldest queued job| P[Python worker]
     P -->|Verify SHA and fetch source| G[Approved repository]
-    P -->|Read-only source| D[Disposable Docker container]
+    P -->|Validated source via stdin| D[Disposable Docker container]
     D -->|Exit code and bounded logs| P
     P -->|Finalize running job| DB
     UI[Local dashboard] -->|Poll every 3 seconds| API
@@ -34,7 +73,7 @@ The optional listener in `runner/ingress.py` exposes only the webhook path. Run 
 
 The jobs table stores a numeric ID, commit SHA, status, UTC create/start/finish timestamps, elapsed milliseconds, exit code and both log streams. Duration covers the Docker command, excluding queue and checkout. Setup failures use zero duration and a null exit code. The deliveries table links a unique delivery and payload digest to a job. Use a fresh database if changing repositories.
 
-## Local setup
+## Native setup for development and optional GitHub Checks
 
 Use Python 3.12 with SQLite 3.38+ and a local Docker engine running Linux containers. From the project root run
 
@@ -149,6 +188,6 @@ Suggested closing line: “I built a queue, a worker and an isolated test enviro
 
 ## Boundaries and tradeoffs
 
-The container runs as UID 65534, with a read-only source mount and root filesystem, a 32 MiB temporary filesystem, no network, no capabilities, no Docker socket or host secrets, one CPU, 256 MiB memory and 64 processes. The default timeout is 30 seconds. Only use trusted code. Docker access gives the host worker substantial privileges. The archive limit is 10 MB and 2,000 entries. The image includes Pytest and the standard library, with no installation from repository files.
+The container runs as UID 65534, with a read-only root filesystem and a 32 MiB temporary filesystem for the disposable source copy, no network, no capabilities, no Docker socket or host secrets, one CPU, 256 MiB memory and 64 processes. The default timeout is 30 seconds. Only use trusted code. Docker access gives the host worker substantial privileges. The archive limit is 10 MB and 2,000 entries. The image includes Pytest and the standard library, with no installation from repository files.
 
 A missing image, API rate limit or rejected commit appears as a failed job. Check stderr. If a job stays queued, check the worker and shared database path. If a worker dies, start another worker against the same database. Expired jobs are reconciled automatically. Results remain local unless you enable the Checks reporter.
