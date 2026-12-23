@@ -105,3 +105,36 @@ def test_wizard_keeps_token_out_of_config(tmp_path, monkeypatch):
     setup.setup("me/demo", ["main", "feature/one"])
     config = next(tmp_path.glob("*.json")).read_text()
     assert "test-token" not in config and "secret" in config
+
+
+def test_unresolvable_tunnel_is_replaced(monkeypatch):
+    calls = []
+    ticks = iter([0, 1, 121, 122, 123])
+    monkeypatch.setattr(setup.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(setup.time, "sleep", lambda _: None)
+
+    def compose(env, *args, capture=False):
+        calls.append(args)
+        if capture:
+            return "https://stale.trycloudflare.com" if len(calls) == 2 else (
+                "https://old.trycloudflare.com https://fresh.trycloudflare.com"
+            )
+
+    def send(url, method, body, headers):
+        if "stale" in url:
+            raise setup.error.URLError("DNS lookup failed")
+        assert method == "POST" and headers["X-GitHub-Event"] == "ping"
+        return {"ignored": True}
+
+    monkeypatch.setattr(setup, "compose", compose)
+    monkeypatch.setattr(setup, "send", send)
+    assert setup.tunnel({}, "test") == "https://fresh.trycloudflare.com/webhooks/github"
+    assert calls[2] == ("up", "-d", "--no-deps", "--force-recreate", "tunnel")
+
+
+def test_tunnel_failure_never_registers(monkeypatch):
+    ticks = iter([0, 121, 122, 243, 244, 365])
+    monkeypatch.setattr(setup.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(setup, "compose", lambda *args: None)
+    with pytest.raises(RuntimeError, match="GitHub was not changed"):
+        setup.tunnel({}, "test")
