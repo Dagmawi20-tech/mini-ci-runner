@@ -1,0 +1,147 @@
+"""Fetch public, approved source. Never run repository code on the host."""
+
+import io, os, selectors, subprocess, time, uuid, zipfile
+from pathlib import Path
+from urllib.parse import quote
+from tempfile import TemporaryDirectory
+import httpx
+from .lifecycle import Status
+
+LIMIT = 65536
+MAX_SOURCE = 10_000_000
+
+
+def extract(data, root):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        files = archive.infolist()
+        if len(files) > 2000 or sum(f.file_size for f in files) > MAX_SOURCE:
+            raise ValueError("Demo repository too large")
+        for f in files:
+            if f.is_dir():
+                continue
+            parts = f.filename.split("/")[1:]
+            if (
+                not parts
+                or any(p in ("", ".", "..") for p in parts)
+                or (f.external_attr >> 16) & 0o170000 == 0o120000
+            ):
+                raise ValueError("Invalid archive entry")
+            dest = root.joinpath(*parts)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("xb") as out:
+                out.write(archive.read(f))
+            dest.chmod(0o444)
+        for d in root.rglob("*"):
+            if d.is_dir():
+                d.chmod(0o755)
+        root.chmod(0o755)
+
+
+def checkout(cfg, sha, root):
+    with httpx.Client(timeout=10, trust_env=False) as client:
+        for branch in cfg.branches:
+            url = f"https://api.github.com/repos/{cfg.repo}/compare/{sha}...{quote(branch, safe='')}"
+            response = client.get(url, params={"per_page": 1})
+            if response.status_code == 404:
+                continue
+            response.raise_for_status()
+            if response.json()["merge_base_commit"]["sha"] == sha:
+                break
+        else:
+            raise ValueError("Commit is not on an approved branch")
+        data = bytearray()
+        with client.stream(
+            "GET", f"https://codeload.github.com/{cfg.repo}/zip/{sha}"
+        ) as response:
+            response.raise_for_status()
+            for chunk in response.iter_bytes(65536):
+                if len(data) + len(chunk) > MAX_SOURCE:
+                    raise ValueError("Download too large")
+                data.extend(chunk)
+        extract(data, root)
+
+
+def capture(command, timeout):
+    logs = [bytearray(), bytearray()]
+    start = time.monotonic()
+    with (
+        subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+        ) as proc,
+        selectors.DefaultSelector() as sel,
+    ):
+        sel.register(proc.stdout, selectors.EVENT_READ, 0)
+        sel.register(proc.stderr, selectors.EVENT_READ, 1)
+        try:
+            while sel.get_map():
+                left = timeout - (time.monotonic() - start)
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                for key, _ in sel.select(left):
+                    chunk = os.read(key.fd, 16384)
+                    if not chunk:
+                        sel.unregister(key.fd)
+                    buf = logs[key.data]
+                    buf.extend(chunk[: LIMIT + 1 - len(buf)])
+            code = proc.wait(timeout=max(0, timeout - (time.monotonic() - start)))
+            status = Status.PASSED if code == 0 else Status.FAILED
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            status, code = Status.TIMED_OUT, None
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    def render(buf):
+        if len(buf) > LIMIT:
+            buf = buf[: LIMIT - 16] + b"\n[truncated]"
+        return buf.decode("utf8", "replace").encode()[:LIMIT].decode("utf8", "ignore")
+
+    return dict(
+        result=status,
+        exit_code=code,
+        duration_ms=int((time.monotonic() - start) * 1000),
+        stdout=render(logs[0]),
+        stderr=render(logs[1]),
+    )
+
+
+def execute(cfg, sha):
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        checkout(cfg, sha, root)
+        name = "mini-ci-" + uuid.uuid4().hex
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "--pull=never",
+            "--name",
+            name,
+            "--network=none",
+            "--user=65534:65534",
+            "--cpus=1",
+            "--memory=256m",
+            "--memory-swap=256m",
+            "--pids-limit=64",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,size=32m",
+            "--log-driver=none",
+            "--mount",
+            f"type=bind,src={root},dst=/workspace,readonly",
+            "mini-ci-tests:local",
+        ]
+        try:
+            result = capture(command, cfg.timeout)
+        finally:
+            subprocess.run(
+                ["docker", "rm", "-f", name], capture_output=True, timeout=10
+            )
+        return result
