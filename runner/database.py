@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS deliveries (
     job_id INTEGER UNIQUE NOT NULL REFERENCES jobs(id)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS leases (
+    job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
+    owner TEXT UNIQUE NOT NULL, container TEXT UNIQUE NOT NULL,
+    heartbeat INTEGER NOT NULL, recovering INTEGER NOT NULL DEFAULT 0
+) STRICT;
 CREATE TABLE IF NOT EXISTS live_logs (
     job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
     stdout TEXT NOT NULL, stderr TEXT NOT NULL
@@ -49,7 +54,7 @@ CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(id) WHERE status = 'queued';
 @contextmanager
 def connect(path: Path):
     """Commit successful writes, roll back exceptions, and always close."""
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=10)
     db.execute("PRAGMA foreign_keys=ON")
     db.row_factory = sqlite3.Row
     try:

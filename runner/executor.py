@@ -117,11 +117,13 @@ def capture(command, timeout, on_log=None):
     )
 
 
-def execute(cfg, sha, on_log=None):
+def execute(cfg, sha, on_log=None, *, name=None, allowed=lambda: True):
     with TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         checkout(cfg, sha, root)
-        name = "mini-ci-" + uuid.uuid4().hex
+        if not allowed():
+            raise RuntimeError("Worker no longer owns this job")
+        name = name or "mini-ci-" + uuid.uuid4().hex
         command = [
             "docker",
             "run",
