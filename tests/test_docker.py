@@ -77,3 +77,50 @@ def test_recovery_removes_real_orphan(tmp_path):
             assert get_job(db, job.id).status == "failed"
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+@pytest.mark.skipif(
+    os.getenv("RUN_DOCKER_TESTS") != "1", reason="requires local Docker image"
+)
+def test_cancel_running_container(tmp_path, monkeypatch):
+    import time, subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi.testclient import TestClient
+    from runner.main import build_app
+    from runner.worker import run_once
+    from runner.database import connect
+
+    def fixture(cfg, sha, root):
+        root.chmod(0o755)
+        f = root / "test_slow.py"
+        f.write_text("import time\ndef test_sleep():\n print('ready')\n time.sleep(15)")
+        f.chmod(0o644)
+
+    monkeypatch.setattr(executor, "checkout", fixture)
+    cfg = Settings(tmp_path / "db", "owner/demo", ("main",))
+    with TestClient(build_app(cfg)) as client, ThreadPoolExecutor(1) as pool:
+        client.post("/api/jobs", json={"commit_sha": "a" * 40})
+        task = pool.submit(run_once, cfg)
+        for _ in range(100):
+            with connect(cfg.db) as db:
+                row = db.execute(
+                    "SELECT container FROM leases JOIN live_logs USING(job_id) WHERE stdout LIKE '%ready%'"
+                ).fetchone()
+            if row:
+                break
+            time.sleep(0.1)
+        assert row
+        assert (
+            client.post(
+                "/api/jobs/1/cancel", headers={"X-Runner-Action": "cancel"}
+            ).status_code
+            == 200
+        )
+        result = task.result(timeout=8)
+        assert result.status == "cancelled" and "ready" in result.stdout
+        assert (
+            subprocess.run(
+                ["docker", "inspect", row[0]], capture_output=True
+            ).returncode
+            != 0
+        )
