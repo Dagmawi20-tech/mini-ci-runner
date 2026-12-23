@@ -1,9 +1,10 @@
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
+
 import setup_runner as setup
-from runner.main import build_app
 from runner.config import Settings
 from runner.demo import fixtures
+from runner.main import build_app
 
 
 def test_demo_seed_restart_and_restrictions(tmp_path):
@@ -63,19 +64,20 @@ def test_hook_create_and_refresh(monkeypatch):
         if method == "GET":
             return {"config": {"url": current}}
         assert body["events"] == ["pull_request"] and body["active"]
-        assert body["config"] == dict(
-            url=current if method == "POST" else new,
-            content_type="json",
-            secret="fixture",
-            insecure_ssl="0",
-        )
+        assert body["config"] == {
+            "url": current if method == "POST" else new,
+            "content_type": "json",
+            "secret": "fixture",
+            "insecure_ssl": "0",
+        }
         return {"id": 42}
 
     monkeypatch.setattr(setup, "github", gh)
     old = setup.sync_hook("me/demo", "token", current, "fixture", None)
-    assert setup.sync_hook("me/demo", "token", new, "fixture", old) == dict(
-        id=42, url=new
-    )
+    assert setup.sync_hook("me/demo", "token", new, "fixture", old) == {
+        "id": 42,
+        "url": new,
+    }
     assert [(p, m) for p, m, _ in calls] == [
         ("/repos/me/demo/hooks", "POST"),
         ("/repos/me/demo/hooks/42", "GET"),
@@ -83,7 +85,7 @@ def test_hook_create_and_refresh(monkeypatch):
     ]
     with pytest.raises(ValueError):
         setup.sync_hook(
-            "me/demo", "token", new, "fixture", dict(id=42, url="different")
+            "me/demo", "token", new, "fixture", {"id": 42, "url": "different"}
         )
     assert calls[-1][1] == "GET"
 
@@ -101,7 +103,7 @@ def test_wizard_keeps_token_out_of_config(tmp_path, monkeypatch):
         return "https://example.trycloudflare.com/webhooks/github"
 
     monkeypatch.setattr(setup, "tunnel", tunnel)
-    monkeypatch.setattr(setup, "sync_hook", lambda *a: dict(id=3, url=a[2]))
+    monkeypatch.setattr(setup, "sync_hook", lambda *a: {"id": 3, "url": a[2]})
     setup.setup("me/demo", ["main", "feature/one"])
     config = next(tmp_path.glob("*.json")).read_text()
     assert "test-token" not in config and "secret" in config
@@ -116,8 +118,10 @@ def test_unresolvable_tunnel_is_replaced(monkeypatch):
     def compose(env, *args, capture=False):
         calls.append(args)
         if capture:
-            return "https://stale.trycloudflare.com" if len(calls) == 2 else (
-                "https://old.trycloudflare.com https://fresh.trycloudflare.com"
+            return (
+                "https://stale.trycloudflare.com"
+                if len(calls) == 2
+                else ("https://old.trycloudflare.com https://fresh.trycloudflare.com")
             )
 
     def send(url, method, body, headers):
@@ -138,3 +142,45 @@ def test_tunnel_failure_never_registers(monkeypatch):
     monkeypatch.setattr(setup, "compose", lambda *args: None)
     with pytest.raises(RuntimeError, match="GitHub was not changed"):
         setup.tunnel({}, "test")
+
+
+def test_ssh_url_allowlist(monkeypatch):
+    monkeypatch.setattr(setup, "github", lambda *args: {"id": 5})
+    url = "https://example.app.lhr.life/webhooks/github"
+    assert setup.sync_hook("me/demo", "token", url, "secret", None)["id"] == 5
+    for bad in (
+        url.replace("https:", "http:"),
+        url.replace(".life", ".life.invalid"),
+        url + "?other",
+    ):
+        with pytest.raises(ValueError):
+            setup.sync_hook("me/demo", "token", bad, "secret", None)
+
+
+def test_ssh_closes_on_registration_error(monkeypatch):
+    class Tunnel:
+        stopped = False
+
+        def __init__(self, command, stdout, **kwargs):
+            assert command[-2:] == ["80:127.0.0.1:8792", "nokey@localhost.run"]
+            stdout.write(b"https://example.app.lhr.life\n")
+            stdout.flush()
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            Tunnel.stopped = True
+
+        def wait(self, timeout):
+            pass
+
+    monkeypatch.setattr(setup.subprocess, "Popen", Tunnel)
+    monkeypatch.setattr(setup, "compose", lambda *args: None)
+    monkeypatch.setattr(setup, "verify_ping", lambda url, secret: True)
+    with (
+        pytest.raises(ValueError, match="registration failed"),
+        setup.ssh_tunnel({"MINICI_SECRET": "fixture"}),
+    ):
+        raise ValueError("registration failed")
+    assert Tunnel.stopped
