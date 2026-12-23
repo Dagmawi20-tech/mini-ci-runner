@@ -1,2 +1,9 @@
 **
+!runner/
+!runner/*.py
+!runner/index.html
+!demo/
+!demo/*.py
+!requirements.txt
+!Control.Dockerfile
 !Dockerfile

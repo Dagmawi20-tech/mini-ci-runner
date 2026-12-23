@@ -1,0 +1,69 @@
+x-runtime: &runtime
+  image: mini-ci-control:local
+  pull_policy: never
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  volumes: [state:/data]
+  tmpfs: ["/tmp:mode=1777,size=96m"]
+  logging:
+    options: {max-size: "5m", max-file: "2"}
+
+x-settings: &settings
+  CI_DEMO: "${MINICI_DEMO:-1}"
+  CI_DB: /data/${MINICI_DATABASE:-demo}.sqlite3
+  CI_REPO: "${MINICI_REPO:-}"
+  CI_BRANCHES: "${MINICI_BRANCHES:-}"
+  CI_TIMEOUT: "${MINICI_TIMEOUT:-30}"
+
+services:
+  test-image:
+    image: mini-ci-tests:local
+    build: .
+    pull_policy: build
+    entrypoint: ["python", "-c", "import pytest"]
+    network_mode: none
+  dashboard:
+    <<: *runtime
+    build:
+      context: .
+      dockerfile: Control.Dockerfile
+    pull_policy: build
+    environment: *settings
+    command: python -m uvicorn runner.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers
+    ports: ["127.0.0.1:${MINICI_PORT:-8080}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/jobs')"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+  worker:
+    <<: *runtime
+    depends_on:
+      dashboard: {condition: service_healthy}
+      test-image: {condition: service_completed_successfully}
+    environment: *settings
+    user: "0:0"
+    cap_add: [SETUID, SETGID]
+    command: python -m runner.compose_worker
+    volumes:
+      - state:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+  ingress:
+    <<: *runtime
+    profiles: [github]
+    depends_on:
+      dashboard: {condition: service_healthy}
+    environment:
+      <<: *settings
+      CI_WEBHOOK_SECRET: "${MINICI_SECRET:-}"
+    command: python -m uvicorn runner.ingress:app --host 0.0.0.0 --port 8791 --no-proxy-headers
+  tunnel:
+    profiles: [github]
+    image: cloudflare/cloudflared@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    restart: unless-stopped
+    depends_on: [ingress]
+    command: tunnel --no-autoupdate --protocol http2 --url http://ingress:8791
+volumes:
+  state:
