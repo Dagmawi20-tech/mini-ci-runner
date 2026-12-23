@@ -34,6 +34,14 @@ CREATE TABLE IF NOT EXISTS deliveries (
     job_id INTEGER UNIQUE NOT NULL REFERENCES jobs(id)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS live_logs (
+    job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
+    stdout TEXT NOT NULL, stderr TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS clear_logs AFTER UPDATE OF finished_at ON jobs
+WHEN NEW.finished_at IS NOT NULL BEGIN
+    DELETE FROM live_logs WHERE job_id=NEW.id;
+END;
 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(id) WHERE status = 'queued';
 """
 

@@ -61,7 +61,14 @@ def checkout(cfg, sha, root):
         extract(data, root)
 
 
-def capture(command, timeout):
+def capture(command, timeout, on_log=None):
+    def render(buf):
+        if len(buf) > LIMIT:
+            buf = buf[: LIMIT - 16] + b"\n[truncated]"
+        return buf.decode("utf8", "replace").encode()[:LIMIT].decode("utf8", "ignore")
+
+    last = -1.0
+    dirty = False
     logs = [bytearray(), bytearray()]
     start = time.monotonic()
     with (
@@ -80,12 +87,17 @@ def capture(command, timeout):
                 left = timeout - (time.monotonic() - start)
                 if left <= 0:
                     raise subprocess.TimeoutExpired(command, timeout)
-                for key, _ in sel.select(left):
+                for key, _ in sel.select(min(left, 0.1)):
                     chunk = os.read(key.fd, 16384)
                     if not chunk:
                         sel.unregister(key.fd)
                     buf = logs[key.data]
+                    dirty |= bool(chunk) and len(buf) <= LIMIT
                     buf.extend(chunk[: LIMIT + 1 - len(buf)])
+                if on_log and dirty and time.monotonic() - last >= 0.1:
+                    on_log(render(logs[0]), render(logs[1]))
+                    last = time.monotonic()
+                    dirty = False
             code = proc.wait(timeout=max(0, timeout - (time.monotonic() - start)))
             status = Status.PASSED if code == 0 else Status.FAILED
         except subprocess.TimeoutExpired:
@@ -96,11 +108,6 @@ def capture(command, timeout):
             if proc.poll() is None:
                 proc.kill()
 
-    def render(buf):
-        if len(buf) > LIMIT:
-            buf = buf[: LIMIT - 16] + b"\n[truncated]"
-        return buf.decode("utf8", "replace").encode()[:LIMIT].decode("utf8", "ignore")
-
     return dict(
         result=status,
         exit_code=code,
@@ -110,7 +117,7 @@ def capture(command, timeout):
     )
 
 
-def execute(cfg, sha):
+def execute(cfg, sha, on_log=None):
     with TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         checkout(cfg, sha, root)
@@ -123,6 +130,10 @@ def execute(cfg, sha):
             "--name",
             name,
             "--network=none",
+            "--env",
+            "PYTHONUNBUFFERED=1",
+            "--env",
+            "PYTEST_ADDOPTS=-s",
             "--user=65534:65534",
             "--cpus=1",
             "--memory=256m",
@@ -139,7 +150,7 @@ def execute(cfg, sha):
             "mini-ci-tests:local",
         ]
         try:
-            result = capture(command, cfg.timeout)
+            result = capture(command, cfg.timeout, on_log=on_log)
         finally:
             subprocess.run(
                 ["docker", "rm", "-f", name], capture_output=True, timeout=10

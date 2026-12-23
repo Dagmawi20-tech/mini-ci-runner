@@ -19,7 +19,23 @@
 <script>
 const sample=null;
 const $=id=>document.getElementById(id), labels={passed:'✓ Passed',failed:'× Failed',timed_out:'◷ Timed out',running:'◌ Running',queued:'• Queued'};
-let jobs=[],selected,logs='';
+let jobs=[],selected,logs='',stream;
+function watch(id){
+ stream?.close();
+ const es=stream=new EventSource('/api/jobs/'+id+'/logs');
+ let out='',err='';
+ es.onmessage=e=>{
+  if(selected!==id||stream!==es)return;
+  const d=JSON.parse(e.data);
+  out=(d.reset?'':out)+d.stdout;err=(d.reset?'':err)+d.stderr;
+  $('out').textContent=out||'Waiting for output…';
+  $('err').textContent=err||'No errors captured';
+  logs='stdout\n'+out+'\n\nstderr\n'+err;
+  $('title').textContent='Run #'+id+'  ·  '+labels[d.status];
+  if(d.done){es.close();stream=null;show(id).catch(report)}
+ };
+ es.onerror=()=>{if(stream===es)$('meta').textContent='Reconnecting to live logs…'};
+}
 for(const [k,v] of Object.entries(labels)) $('filter').add(new Option(v,k));
 const duration=j=>j.duration_ms==null?'—':(j.duration_ms/1000).toFixed(2)+'s';
 async function api(path,opts){const r=await fetch('/api/jobs'+path,opts);if(!r.ok)throw Error('Request failed ('+r.status+')');return r.json()}
@@ -35,14 +51,15 @@ const q=$('query').value.trim().toLowerCase(),s=$('filter').value;
 $('rows').innerHTML=jobs.filter(j=>(!s||j.status===s)&&(j.commit_sha.includes(q)||('#'+j.id).includes(q))).map(j=>'<tr data-id="'+j.id+'"><td><button class="link">#'+j.id+'</button></td><td><span class="badge '+j.status+'">'+labels[j.status]+'</span></td><td><code>'+j.commit_sha.slice(0,9)+'</code></td><td>'+duration(j)+'</td><td><time>'+new Date(j.created_at).toLocaleString()+'</time></td><td>›</td></tr>').join('')||'<tr><td colspan="6">'+(jobs.length?'No matching runs':'No runs yet. Queue a commit to begin.')+'</td></tr>'}
 $('filter').onchange=$('query').oninput=filter;
 async function show(id){
-selected=id;const j=sample?jobs.find(j=>j.id===id):await api('/'+id);
+if(selected!==id){stream?.close();stream=null}selected=id;const j=sample?jobs.find(j=>j.id===id):await api('/'+id);
 if(selected!==id)return;
 $('title').textContent='Run #'+id+'  ·  '+labels[j.status];$('hash').textContent=j.commit_sha;
 $('meta').textContent=duration(j)+'  ·  Exit code '+(j.exit_code??'—')+'  ·  '+new Date(j.created_at).toLocaleString();
+if(!sample&&!j.finished_at){if(!stream)watch(id)}else{stream?.close();stream=null;
 $('out').textContent=j.stdout||'No output';$('err').textContent=j.stderr||'No errors captured';
 logs='stdout\n'+j.stdout+'\n\nstderr\n'+j.stderr;
-if(!$('detail').open){$('copy').textContent='Copy logs';$('detail').showModal()}}
-$('detail').onclose=()=>selected=null;
+}if(!$('detail').open){$('copy').textContent='Copy logs';$('detail').showModal()}}
+$('detail').onclose=()=>{stream?.close();stream=null;selected=null};
 document.onclick=e=>{const el=e.target.closest('[data-id]');if(el)show(+el.dataset.id).catch(report)};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(logs);$('copy').textContent='Copied'}catch{$('copy').textContent='Use Download logs'}};
 $('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([logs],{type:'text/plain'}));a.download='run-'+selected+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};

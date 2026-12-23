@@ -127,6 +127,9 @@ def build_app(cfg):
             )
             return dict(job_id=job.id, duplicate=False)
 
+    from .stream import install
+
+    install(app, cfg)
     return app
 
 
