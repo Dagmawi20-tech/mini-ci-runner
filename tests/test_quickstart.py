@@ -1,0 +1,107 @@
+from fastapi.testclient import TestClient
+import pytest
+import setup_runner as setup
+from runner.main import build_app
+from runner.config import Settings
+from runner.demo import fixtures
+
+
+def test_demo_seed_restart_and_restrictions(tmp_path):
+    cfg = Settings(tmp_path / "demo.db", demo=True)
+    for _ in range(2):
+        with TestClient(build_app(cfg)) as c:
+            listing = c.get("/api/jobs").json()
+            assert listing["demo"] == list(fixtures())
+            assert len(listing["jobs"]) == 2
+            assert c.post("/webhooks/github").status_code == 503
+            assert c.post("/api/jobs", json={"commit_sha": "f" * 40}).status_code == 422
+    with TestClient(build_app(cfg)) as c:
+        assert (
+            c.post("/api/jobs", json={"commit_sha": listing["demo"][1]}).status_code
+            == 201
+        )
+
+
+@pytest.mark.parametrize(
+    "repo,branches",
+    [
+        ("org/name/extra", ["main"]),
+        ("user/x", ["feature*"]),
+        ("user/x", ["../secret"]),
+        ("user/x", []),
+        ("user/x", ["main\nother"]),
+    ],
+)
+def test_bad_settings(repo, branches):
+    with pytest.raises(ValueError):
+        setup.validate(repo, branches)
+
+
+def test_personal_only(monkeypatch):
+    def gh(path, token=""):
+        if path == "/user":
+            return {"login": "me"}
+        return {
+            "full_name": "me/demo",
+            "private": False,
+            "owner": {"type": "Organization"},
+        }
+
+    monkeypatch.setattr(setup, "github", gh)
+    for repo in ["other/demo", "me/demo"]:
+        with pytest.raises(ValueError):
+            setup.check_repository(repo, ["main"], "fixture")
+
+
+def test_hook_create_and_refresh(monkeypatch):
+    calls = []
+    current = "https://first.trycloudflare.com/webhooks/github"
+    new = "https://second.trycloudflare.com/webhooks/github"
+
+    def gh(path, token, method="GET", body=None):
+        calls.append((path, method, body))
+        if method == "GET":
+            return {"config": {"url": current}}
+        assert body["events"] == ["pull_request"] and body["active"]
+        assert body["config"] == dict(
+            url=current if method == "POST" else new,
+            content_type="json",
+            secret="fixture",
+            insecure_ssl="0",
+        )
+        return {"id": 42}
+
+    monkeypatch.setattr(setup, "github", gh)
+    old = setup.sync_hook("me/demo", "token", current, "fixture", None)
+    assert setup.sync_hook("me/demo", "token", new, "fixture", old) == dict(
+        id=42, url=new
+    )
+    assert [(p, m) for p, m, _ in calls] == [
+        ("/repos/me/demo/hooks", "POST"),
+        ("/repos/me/demo/hooks/42", "GET"),
+        ("/repos/me/demo/hooks/42", "PATCH"),
+    ]
+    with pytest.raises(ValueError):
+        setup.sync_hook(
+            "me/demo", "token", new, "fixture", dict(id=42, url="different")
+        )
+    assert calls[-1][1] == "GET"
+
+
+def test_wizard_keeps_token_out_of_config(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup, "STATE", tmp_path)
+    monkeypatch.setattr(setup.getpass, "getpass", lambda _: "test-token")
+    monkeypatch.setattr(setup, "check_repository", lambda *a: None)
+
+    def tunnel(env, secret):
+        assert (
+            env["MINICI_DEMO"] == "0" and env["MINICI_BRANCHES"] == "main,feature/one"
+        )
+        assert "test-token" not in env.values()
+        return "https://example.trycloudflare.com/webhooks/github"
+
+    monkeypatch.setattr(setup, "tunnel", tunnel)
+    monkeypatch.setattr(setup, "sync_hook", lambda *a: dict(id=3, url=a[2]))
+    setup.setup("me/demo", ["main", "feature/one"])
+    config = next(tmp_path.glob("*.json")).read_text()
+    assert "test-token" not in config and "secret" in config
